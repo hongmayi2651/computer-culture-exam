@@ -218,8 +218,10 @@
     <div class="toolbar">
       <input class="inp" id="fr-search" placeholder="按学号或姓名筛选">
       <select class="inp inp-select" id="fr-class"><option value="">全部班级</option></select>
+      <select class="inp inp-select" id="fr-session"><option value="">全部考试场次</option></select>
       <button class="btn btn-ghost" id="btn-refresh-r">刷新</button>
-      <a class="btn btn-ghost" href="{{ url_for('export_records_csv') }}" id="btn-export">导出成绩 CSV</a>
+      <button class="btn btn-ghost" id="btn-export-data">导出考生数据 ZIP</button>
+      <a class="btn btn-ghost" href="{{ url_for('export_records_csv') }}">导出成绩 CSV</a>
       <span class="toolbar-note">批改时可在线预览图片/PDF，Office 文件请下载后批改</span>
     </div>
     <div class="table-wrap">

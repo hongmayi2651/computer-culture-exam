@@ -20,8 +20,10 @@ import re
 import secrets
 import shutil
 import threading
+import tempfile
 import time
 import uuid
+import zipfile
 
 from flask import (Flask, abort, flash, jsonify, redirect, render_template,
                    request, send_file, send_from_directory, session, url_for)
@@ -1811,6 +1813,11 @@ def api_publish_exam():
             "title": title,
             "published_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "closed_at": None,
+            "student_roster": [
+                {"id": s.get("id", ""), "name": s.get("name", ""),
+                 "class": s.get("class", "")}
+                for s in students
+            ],
             "paper": snapshot,
         })
         save_exam_state(state)
@@ -2475,13 +2482,188 @@ def api_records():
         return err
     kw = (request.args.get("q") or "").strip().lower()
     cls = request.args.get("class", "")
+    session_id = request.args.get("session_id", "")
     items = [record_summary(r) for r in load_records()]
     if kw:
         items = [r for r in items
                  if kw in (r["name"] or "").lower() or kw in (r["student_id"] or "").lower()]
     if cls:
         items = [r for r in items if r.get("class_name") == cls]
+    if session_id:
+        items = [r for r in items if r.get("session_id") == session_id]
     return jsonify({"records": items[:500]})
+
+
+@app.get("/api/admin/export/options")
+def api_export_options():
+    err = admin_required_api()
+    if err:
+        return err
+    records = load_records()
+    classes = {s.get("class", "") for s in load_students()["students"] if s.get("class")}
+    classes.update(r.get("class_name", "") for r in records if r.get("class_name"))
+    sessions = {}
+    for record in records:
+        sid = record.get("session_id")
+        if sid:
+            item = sessions.setdefault(sid, {
+                "session_id": sid, "title": record.get("exam_title") or "考试",
+                "published_at": "", "count": 0,
+            })
+            item["count"] += 1
+    state = load_exam_state()
+    sid = state.get("session_id")
+    if sid:
+        item = sessions.setdefault(sid, {
+            "session_id": sid, "title": state.get("title") or "考试",
+            "published_at": state.get("published_at") or "", "count": 0,
+        })
+        item["title"] = state.get("title") or item["title"]
+        item["published_at"] = state.get("published_at") or item["published_at"]
+    return jsonify({
+        "classes": sorted(classes),
+        "sessions": sorted(sessions.values(),
+                           key=lambda x: (x.get("published_at") or "", x["session_id"]),
+                           reverse=True),
+    })
+
+
+def _export_student_row(student, records, exams):
+    sid = student.get("id", "")
+    student_records = [r for r in records if r.get("student_id") == sid]
+    student_exams = [p for p in exams if p.get("student_id") == sid]
+    latest = student_records[0] if student_records else None
+    status = "已交卷" if latest else ("考试中" if student_exams else "未交卷")
+    return [
+        sid, student.get("name", ""), student.get("class", ""),
+        status, len(student_records),
+        ";".join(r.get("id", "") for r in student_records),
+        latest.get("exam_title", "") if latest else
+        (student_exams[0].get("name", "") if student_exams else ""),
+    ]
+
+
+@app.get("/admin/export/candidates.zip")
+def export_candidates_zip():
+    if not session.get("admin"):
+        abort(401)
+    class_name = request.args.get("class", "").strip()
+    session_id = request.args.get("session_id", "").strip()
+    if not class_name and not session_id:
+        abort(400, description="请选择班级或考试场次")
+
+    all_records = load_records()
+    records = [r for r in all_records
+               if (not class_name or r.get("class_name") == class_name)
+               and (not session_id or r.get("session_id") == session_id)]
+    exams = []
+    if os.path.isdir(EXAM_DIR):
+        for name in os.listdir(EXAM_DIR):
+            if not name.endswith(".json"):
+                continue
+            try:
+                paper = _read_json(os.path.join(EXAM_DIR, name))
+            except (OSError, ValueError):
+                continue
+            if ((not class_name or paper.get("class_name") == class_name)
+                    and (not session_id or paper.get("session_id") == session_id)):
+                exams.append(paper)
+
+    state = load_exam_state()
+    students_by_id = {}
+    for student in load_students()["students"]:
+        if not session_id and (not class_name or student.get("class") == class_name):
+            students_by_id[student.get("id", "")] = {
+                "id": student.get("id", ""), "name": student.get("name", ""),
+                "class": student.get("class", ""),
+            }
+    if session_id and state.get("session_id") == session_id:
+        for student in state.get("student_roster") or []:
+            if not class_name or student.get("class") == class_name:
+                students_by_id.setdefault(student.get("id", ""), dict(student))
+    for record in records:
+        students_by_id.setdefault(record.get("student_id", ""), {
+            "id": record.get("student_id", ""), "name": record.get("name", ""),
+            "class": record.get("class_name", ""),
+        })
+    for paper in exams:
+        students_by_id.setdefault(paper.get("student_id", ""), {
+            "id": paper.get("student_id", ""), "name": paper.get("student_name", ""),
+            "class": paper.get("class_name", ""),
+        })
+    students = [student for student in students_by_id.values() if student.get("id")]
+    if session_id and state.get("session_id") == session_id:
+        roster_ids = {s.get("id") for s in state.get("student_roster") or []}
+        records_ids = {r.get("student_id") for r in records}
+        exams_ids = {p.get("student_id") for p in exams}
+        students = [s for s in students
+                    if s.get("id") in roster_ids | records_ids | exams_ids]
+
+    output = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024, mode="w+b")
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        roster = io.StringIO(newline="")
+        writer = csv.writer(roster)
+        writer.writerow(["学号", "姓名", "班级", "状态", "交卷记录数", "记录编号", "考试名称"])
+        for student in sorted(students, key=lambda x: (x.get("class", ""), x.get("id", ""))):
+            writer.writerow(_export_student_row(student, records, exams))
+        archive.writestr("考生清单.csv", "\ufeff" + roster.getvalue())
+
+        record_csv = io.StringIO(newline="")
+        writer = csv.writer(record_csv)
+        writer.writerow(["记录编号", "场次编号", "考试名称", "学号", "姓名", "班级",
+                         "理论分", "实操分", "总分", "是否及格", "答卷明细JSON",
+                         "实操评分明细JSON"])
+        for record in records:
+            writer.writerow([
+                record.get("id", ""), record.get("session_id", ""),
+                record.get("exam_title", ""), record.get("student_id", ""),
+                record.get("name", ""), record.get("class_name", ""),
+                record.get("score", ""),
+                sum(float(op.get("score") or 0) for op in record.get("operations") or []),
+                record.get("final_score", ""),
+                ("及格" if record.get("pass") else "不及格") if record.get("graded") else "待批改",
+                json.dumps(record.get("answers") or [], ensure_ascii=False),
+                json.dumps(record.get("operations") or [], ensure_ascii=False),
+            ])
+            record_id = record.get("id", "")
+            if re.fullmatch(r"[0-9a-f]{12}", record_id or ""):
+                archive.writestr("答卷记录/%s.json" % record_id,
+                                 json.dumps(record, ensure_ascii=False, indent=2))
+                for operation in record.get("operations") or []:
+                    op_id = operation.get("op_id", "")
+                    if not re.fullmatch(r"[A-Za-z0-9-]{1,40}", op_id or ""):
+                        continue
+                    for item in _op_files(operation):
+                        filename = item.get("filename", "")
+                        if (not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", filename or "")
+                                or filename in (".", "..")):
+                            continue
+                        path = os.path.join(UPLOAD_DIR, record_id, filename)
+                        if os.path.isfile(path):
+                            archive.write(path, "学生成果/%s/%s/%s" %
+                                          (record_id, op_id, filename))
+
+        archive.writestr("考试记录.csv", "\ufeff" + record_csv.getvalue())
+
+        for paper in exams:
+            paper_id = paper.get("id", "")
+            if re.fullmatch(r"[0-9a-f]{12}", paper_id or ""):
+                archive.writestr("进行中答卷/%s.json" % paper_id,
+                                 json.dumps(paper, ensure_ascii=False, indent=2))
+                folder = os.path.join(UPLOAD_DIR, paper_id)
+                if os.path.isdir(folder):
+                    for filename in os.listdir(folder):
+                        if (re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", filename)
+                                and os.path.isfile(os.path.join(folder, filename))):
+                            archive.write(os.path.join(folder, filename),
+                                          "进行中成果/%s/%s" % (paper_id, filename))
+
+        archive.writestr("说明.txt",
+                         "本压缩包包含所选范围内的考生清单、完整交卷记录/答卷、"
+                         "学生上传成果及进行中的答卷（如有）。请妥善保管。\r\n")
+    output.seek(0)
+    return send_file(output, mimetype="application/zip", as_attachment=True,
+                     download_name="考生数据-%s.zip" % time.strftime("%Y%m%d-%H%M"))
 
 
 @app.get("/api/admin/record/<record_id>")

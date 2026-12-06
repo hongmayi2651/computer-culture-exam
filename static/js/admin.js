@@ -81,7 +81,7 @@
       if (name === 'students') loadStudents();
       if (name === 'exam') loadExamState();
       if (name === 'live') { loadLive(); startLiveTimer(); }
-      if (name === 'records') loadRecords();
+      if (name === 'records') { loadExportOptions(); loadRecords(); }
       if (name === 'stats') loadStats();
       if (name === 'operations') loadOperations();
       if (name === 'paper') loadPaper();
@@ -1537,12 +1537,49 @@
   });
 
   /* ================= 成绩管理 ================= */
+  function loadExportOptions() {
+    api('GET', '/api/admin/export/options').then(function (data) {
+      var classSelect = document.getElementById('fr-class');
+      var sessionSelect = document.getElementById('fr-session');
+      var classValue = classSelect.value;
+      var sessionValue = sessionSelect.value;
+      classSelect.textContent = '';
+      var allClasses = document.createElement('option');
+      allClasses.value = '';
+      allClasses.textContent = '全部班级';
+      classSelect.appendChild(allClasses);
+      data.classes.forEach(function (name) {
+        var option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        classSelect.appendChild(option);
+      });
+      classSelect.value = classValue;
+
+      sessionSelect.textContent = '';
+      var allSessions = document.createElement('option');
+      allSessions.value = '';
+      allSessions.textContent = '全部考试场次';
+      sessionSelect.appendChild(allSessions);
+      data.sessions.forEach(function (exam) {
+        var option = document.createElement('option');
+        option.value = exam.session_id;
+        option.textContent = (exam.title || '考试') + ' · ' +
+          (exam.published_at || exam.session_id) + ' · ' + exam.count + ' 人已交卷';
+        sessionSelect.appendChild(option);
+      });
+      sessionSelect.value = sessionValue;
+    }).catch(function (e) { toast(e.message, false); });
+  }
+
   function loadRecords() {
     var kw = document.getElementById('fr-search').value.trim();
     var cls = document.getElementById('fr-class').value;
+    var sessionId = document.getElementById('fr-session').value;
     var p = new URLSearchParams();
     if (kw) p.set('q', kw);
     if (cls) p.set('class', cls);
+    if (sessionId) p.set('session_id', sessionId);
     api('GET', '/api/admin/records?' + p.toString()).then(function (data) {
       var tb = document.getElementById('r-tbody');
       tb.textContent = '';
@@ -1596,10 +1633,19 @@
     window._recTimer = setTimeout(loadRecords, 300);
   });
   document.getElementById('fr-class').addEventListener('change', loadRecords);
+  document.getElementById('fr-session').addEventListener('change', loadRecords);
   document.getElementById('btn-refresh-r').addEventListener('click', loadRecords);
-  document.getElementById('btn-export').addEventListener('click', function (ev) {
-    ev.preventDefault();
-    window.location.href = '/admin/export/records.csv';
+  document.getElementById('btn-export-data').addEventListener('click', function () {
+    var params = new URLSearchParams();
+    var cls = document.getElementById('fr-class').value;
+    var sessionId = document.getElementById('fr-session').value;
+    if (cls) params.set('class', cls);
+    if (sessionId) params.set('session_id', sessionId);
+    if (!cls && !sessionId) {
+      toast('请先选择一个班级或考试场次', false);
+      return;
+    }
+    window.location.href = '/admin/export/candidates.zip?' + params.toString();
   });
 
   var IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'bmp', 'gif'];

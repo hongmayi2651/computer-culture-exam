@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}答案解析 · {{ record.name }}{% endblock %}
+{% block content %}
+<div class="container review-wrap">
+  <div class="review-head">
+    <h1>答案解析</h1>
+    <div class="result-meta">{{ record.name }} · 学号 {{ record.student_id or '—' }} · {{ record.class_name or '—' }} · 理论 {{ record.score }} 分{% if record.graded %} · 总分 {{ record.final_score }}{% endif %}</div>
+  </div>
+
+  {% set ns = namespace(n = 1) %}
+  {% for t in type_order %}
+    {% set group = record.questions | selectattr('type', 'equalto', t) | list %}
+    {% for q in group %}
+    {% set a = amap.get(q.qid) %}
+    <div class="review-card {{ 'correct' if a.correct else 'wrong' }}">
+      <div class="q-head">
+        <span class="q-no {{ 'q-no-ok' if a.correct else 'q-no-bad' }}">{{ ns.n }}</span>
+        <span class="q-module">{{ module_names.get(q.module, q.module) }}</span>
+        <span class="q-type">{{ type_labels[q.type] }}</span>
+        <span class="q-verdict {{ 'ans-ok' if a.correct else 'ans-bad' }}">{{ '✓ 回答正确' if a.correct else '✗ 回答错误' }}</span>
+      </div>
+      <div class="q-stem">{{ q.stem }}</div>
+      {% if q.options %}
+      <div class="q-options">
+        {% if q.type == 'judge' %}
+          {% set correct_letters = ['A'] if q.answer == '正确' else ['B'] %}
+        {% else %}
+          {% set correct_letters = q.answer if q.answer is not string else [q.answer] %}
+        {% endif %}
+        {% set user_letters = a.user_answer if (a.user_answer is not string and a.user_answer is not none) else ([a.user_answer] if a.user_answer is not none else []) %}
+        {% for opt in q.options %}
+        {% set letter = 'ABCDEF'[loop.index0] %}
+        <div class="option review-option {{ 'opt-correct' if letter in correct_letters else ('opt-wrong' if letter in user_letters else '') }}">
+          <span class="opt-letter">{{ letter }}</span>
+          <span class="opt-text">{{ opt }}</span>
+          {% if letter in correct_letters %}<span class="opt-mark">✓ 正确答案</span>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div class="ans-line">
+        你的答案：<b class="{{ 'ans-ok' if a.correct else 'ans-bad' }}">
+          {% if q.type == 'judge' and a.user_answer in ('A', 'B') %}
+            {{ q.options[0] if a.user_answer == 'A' else q.options[1] }}
+          {% else %}
+            {{ a.user_answer | answer_text }}
+          {% endif %}
+        </b>
+        {% if not a.correct %}　参考答案：<b class="ans-ok">{{ q.answer | answer_text }}</b>{% endif %}
+      </div>
+      {% if q.explanation %}<div class="explain"><b>解析</b>　{{ q.explanation }}</div>{% endif %}
+    </div>
+    {% set ns.n = ns.n + 1 %}
+    {% endfor %}
+  {% endfor %}
+
+  {% if record.operations %}
+  <h2 class="detail-title">实操题</h2>
+  {% for op in record.operations %}
+  <div class="review-card op-review">
+    <div class="q-head">
+      <span class="q-no op-no">{{ op.max_points | fmt_points }}分</span>
+      <span class="q-module">{{ module_names.get(op.module, op.module) }}</span>
+      <span class="q-type">实操题</span>
+      {% if op.score is not none %}
+      <span class="q-verdict {{ 'ans-ok' if op.score >= op.max_points * 0.6 else 'ans-bad' }}">得分 {{ op.score }}</span>
+      {% else %}
+      <span class="q-verdict">待教师批改</span>
+      {% endif %}
+    </div>
+    <div class="op-title">{{ op.title }}</div>
+    <div class="op-task">{{ op.task }}</div>
+    {% if op.requirements %}
+    <div class="op-reqs">
+      <span class="op-reqs-label">评分要点</span>
+      <ul>{% for r in op.requirements %}<li>{{ r }}</li>{% endfor %}</ul>
+    </div>
+    {% endif %}
+    <div class="ans-line">提交文件：<b>{% if op.display_name %}{{ op.display_name }}{% else %}未上传{% endif %}</b></div>
+  </div>
+  {% endfor %}
+  {% endif %}
+
+  <div class="btn-row">
+    <a class="btn btn-primary" href="{{ url_for('result_page', record_id=record.id) }}">返回成绩</a>
+    <a class="btn btn-ghost" href="{{ url_for('index') }}">返回首页</a>
+  </div>
+</div>
+{% endblock %}

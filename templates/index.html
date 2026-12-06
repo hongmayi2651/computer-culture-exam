@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}计算机文化基础 · 期末考试{% endblock %}
+{% block content %}
+<div class="container">
+  <section class="hero">
+    <h1 class="hero-title">{{ stats.title }}</h1>
+    <p class="hero-sub">本考试须由监考教师发布后开放。请凭准考证号、姓名登录，班级务必与本人信息一致。<br>考试包含理论题与实操题，答题与操作要求以进入考场后显示的试卷为准。</p>
+    <div class="hero-meta">
+      <span class="meta-item"><b>{{ stats.duration }}</b><small>分钟</small></span>
+      <span class="meta-item"><b>{{ stats.full | fmt_points }}</b><small>满分</small></span>
+      <span class="meta-item"><b>{{ stats.op_count }}</b><small>实操题</small></span>
+      <span class="meta-item"><b>{{ stats.theory_count }}</b><small>理论题</small></span>
+    </div>
+  </section>
+
+  <section class="status-banner status-{{ state.status }}">
+    {% if state.status == 'running' %}
+      <span class="status-dot"></span>考试进行中，可凭准考证号进入考场
+      {% if state.published_at %}<span class="status-time">发布于 {{ state.published_at }}</span>{% endif %}
+    {% elif state.status == 'closed' %}
+      考试已结束{% if state.closed_at %}（收卷时间 {{ state.closed_at }}）{% endif %}，成绩、答案与试卷不提供查看
+    {% else %}
+      考试尚未发布，请等待监考教师发布考试
+    {% endif %}
+  </section>
+
+  <section class="ticket">
+    <div class="ticket-head">
+      <span class="ticket-kicker">准 考 证</span>
+      <span class="ticket-no">NO. {{ today }}</span>
+    </div>
+    <form method="post" action="{{ url_for('start') }}" class="ticket-body" id="start-form">
+      {% if ip_block %}
+      <div class="ip-block">
+        <b>本机已登记其他考生</b>
+        <p>这台电脑本场已由 <b>{{ ip_block.name }}</b>（{{ ip_block.student_id }}）使用过{% if ip_block.submitted %}，该考生已交卷{% endif %}。为防止换号替考，换人考试须由监考老师输入确认口令。</p>
+      </div>
+      {% endif %}
+      <div class="field">
+        <label class="lbl" for="student-id">准考证号（学号）</label>
+        <input class="inp" id="student-id" name="student_id" maxlength="30" placeholder="请输入准考证号" autocomplete="off" required
+               value="{{ form.get('student_id', '') }}">
+      </div>
+      <div class="field">
+        <label class="lbl" for="student-name">姓名</label>
+        <input class="inp" id="student-name" name="name" maxlength="20" placeholder="请输入姓名（须与准考证号对应）" required
+               value="{{ form.get('name', '') }}">
+      </div>
+      <div class="field">
+        <label class="lbl" for="student-class">班级</label>
+        {% if classes %}
+        <select class="inp inp-select" id="student-class" name="class_name" required>
+          <option value="">请选择班级</option>
+          {% for c in classes %}<option value="{{ c }}" {% if form.get('class_name') == c %}selected{% endif %}>{{ c }}</option>{% endfor %}
+        </select>
+        {% else %}
+        <p class="form-empty">教师尚未导入班级名单，请联系监考老师。</p>
+        {% endif %}
+      </div>
+      {% if ip_block %}
+      <div class="field">
+        <label class="lbl" for="switch-password">监考老师确认口令</label>
+        <input class="inp" id="switch-password" name="switch_password" type="password"
+               placeholder="请监考老师输入口令" autocomplete="off" required>
+      </div>
+      {% endif %}
+      <div class="ticket-actions">
+        <button type="submit" class="btn btn-primary btn-lg" id="btn-start"
+                {% if state.status != 'running' or not classes %}disabled{% endif %}>进入考场</button>
+        {% if state.status != 'running' %}<span class="hint-inline">未发布考试时无法进入</span>{% endif %}
+      </div>
+    </form>
+    <div class="ticket-perforation" aria-hidden="true"></div>
+    <div class="ticket-foot">
+      <span>考场纪律：独立完成 · 限时交卷 · 理论题提交后自动判分</span>
+      <span>实操题请先在本机 Office 软件中完成，再上传成果文件</span>
+    </div>
+  </section>
+</div>
+{% endblock %}

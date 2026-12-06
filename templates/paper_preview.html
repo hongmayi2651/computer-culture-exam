@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>试卷预览 · {{ title }}</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #E8EBEF; color: #1E222B;
+         font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; font-size: 15px; line-height: 1.8; }
+  .toolbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+             padding: 10px 22px; background: #22242C; color: #fff; }
+  .toolbar .t-title { font-weight: 600; margin-right: auto; font-size: 14px; }
+  .btn { border: 1px solid #4A5163; background: #2E3340; color: #E7EBF2; border-radius: 4px;
+         padding: 6px 16px; font-size: 13.5px; cursor: pointer; text-decoration: none; }
+  .btn:hover { background: #3A4152; }
+  .btn.primary { background: #2F6BFF; border-color: #2F6BFF; }
+  .sheet { width: 820px; max-width: calc(100% - 32px); margin: 26px auto 60px; background: #fff;
+           padding: 54px 62px; box-shadow: 0 6px 28px rgba(20, 26, 40, .16); }
+  .paper-head { text-align: center; border-bottom: 2px solid #1E222B; padding-bottom: 14px; margin-bottom: 8px; }
+  .paper-head h1 { font-size: 24px; margin: 0 0 6px; letter-spacing: .05em; }
+  .paper-meta { font-size: 13.5px; color: #5B6270; }
+  .notice { margin-top: 12px; padding: 8px 12px; background: #FBF0DC; border: 1px solid #EBD3A6;
+            color: #7A5210; font-size: 13px; border-radius: 3px; }
+  .section { margin-top: 26px; }
+  .section-title { font-size: 16.5px; font-weight: 700; margin: 0 0 12px; }
+  .section-title .pts { font-weight: 400; font-size: 13.5px; color: #5B6270; margin-left: 8px; }
+  .q { margin: 0 0 16px; page-break-inside: avoid; }
+  .q-stem { white-space: pre-wrap; }
+  .q-options { margin: 6px 0 0 22px; }
+  .q-options .opt { display: inline-block; min-width: 46%; vertical-align: top; padding: 1px 10px 1px 0; }
+  .q-options .opt .letter { font-weight: 700; margin-right: 6px; color: #2F6BFF; }
+  .answer { display: none; margin: 6px 0 0 22px; padding: 6px 12px; background: #F1F7F2;
+            border-left: 3px solid #178A4C; font-size: 13.5px; color: #29523A; white-space: pre-wrap; }
+  body.show-answers .answer { display: block; }
+  .op-title { font-weight: 700; }
+  .op-task { white-space: pre-wrap; margin: 4px 0 6px 22px; font-size: 14.5px; }
+  .op-reqs { margin: 0 0 12px 22px; font-size: 13.5px; color: #3C4658; }
+  .op-reqs b { color: #1E222B; }
+  .op-material { margin: 2px 0 6px 22px; font-size: 13px; color: #2F5EC4; }
+  .footer-note { margin-top: 34px; padding-top: 10px; border-top: 1px solid #C9D0DA;
+                 text-align: center; font-size: 12px; color: #8A93A0; }
+  .empty { text-align: center; color: #5B6270; padding: 40px 0; }
+  @media print {
+    body { background: #fff; font-size: 13px; }
+    .toolbar { display: none; }
+    .sheet { width: auto; margin: 0; padding: 0; box-shadow: none; max-width: none; }
+    .answer { display: none !important; }
+    body.print-answers .answer { display: block !important; }
+  }
+</style>
+</head>
+<body>
+<div class="toolbar">
+  <span class="t-title">试卷预览（打印时自动隐藏本工具栏）</span>
+  <button class="btn" type="button" id="btn-toggle-answers">显示答案</button>
+  <a class="btn" href="{{ url_for('admin_page') }}">返回答卷编辑</a>
+  <button class="btn primary" type="button" onclick="window.print()">打印 / 另存为 PDF</button>
+</div>
+
+<div class="sheet">
+  <div class="paper-head">
+    <h1>{{ title }}</h1>
+    <div class="paper-meta">
+      考试时间：{{ duration }} 分钟 &nbsp;·&nbsp; 满分：{{ full_score | fmt_points }} 分
+      &nbsp;·&nbsp; 理论 {{ theory_count }} 题 / {{ theory_total | fmt_points }} 分
+      &nbsp;·&nbsp; 实操 {{ op_count }} 题 / {{ op_total | fmt_points }} 分
+    </div>
+  </div>
+
+  {% if missing %}
+  <div class="notice">注意：以下题目已从题库删除，预览中已忽略：{{ missing | join('、') }}</div>
+  {% endif %}
+
+  {% if not sections and not ops %}
+  <div class="empty">试卷暂无题目，请返回答卷编辑添加理论题或实操题并保存。</div>
+  {% endif %}
+
+  {% set ns = namespace(no = 0, sec = 0) %}
+  {% for sec in sections %}
+  {% set ns.sec = ns.sec + 1 %}
+  <div class="section">
+    <h2 class="section-title">{{ '一二三四五六七八九十'[ns.sec - 1] }}、{{ sec.label }}（共 {{ sec.questions|length }} 题，{{ sec.points | fmt_points }} 分）</h2>
+    {% for q, pts in sec.questions %}
+    {% set ns.no = ns.no + 1 %}
+    <div class="q">
+      <div class="q-stem"><b>{{ ns.no }}．</b>（{{ pts | fmt_points }} 分）{{ q.stem }}</div>
+      {% if q.options %}
+      <div class="q-options">
+        {% for opt in q.options %}
+        <span class="opt"><span class="letter">{{ 'ABCDEF'[loop.index0] }}．</span>{{ opt }}</span>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div class="answer">参考答案：{{ q.answer | answer_text }}{% if q.explanation %}　解析：{{ q.explanation }}{% endif %}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+
+  {% if ops %}
+  {% set ns.sec = ns.sec + 1 %}
+  <div class="section">
+    <h2 class="section-title">{{ '一二三四五六七八九十'[ns.sec - 1] }}、实操题（共 {{ ops|length }} 题，{{ op_total | fmt_points }} 分）</h2>
+    {% for op, pts in ops %}
+    {% set ns.no = ns.no + 1 %}
+    <div class="q">
+      <div class="op-title"><b>{{ ns.no }}．</b>（{{ pts | fmt_points }} 分）{{ op.title }} <span style="font-weight:400;color:#5B6270;font-size:13px;">[{{ module_names.get(op.module, op.module) }}]</span></div>
+      <div class="op-task">{{ op.task }}</div>
+      {% if op.requirements %}
+      <div class="op-reqs"><b>评分要点：</b>{{ op.requirements | join('；') }}</div>
+      {% endif %}
+      {% if op.attachment %}
+      <div class="op-material">素材附件：{{ op.attachment.display_name }}</div>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div class="footer-note">{{ title }} · 试卷共 {{ theory_count + op_count }} 题 · {{ full_score | fmt_points }} 分</div>
+</div>
+
+<script>
+(function () {
+  var btn = document.getElementById('btn-toggle-answers');
+  btn.addEventListener('click', function () {
+    var on = document.body.classList.toggle('show-answers');
+    btn.textContent = on ? '隐藏答案' : '显示答案';
+  });
+  window.addEventListener('beforeprint', function () {
+    if (document.body.classList.contains('show-answers')) {
+      document.body.classList.add('print-answers');
+    }
+  });
+  window.addEventListener('afterprint', function () {
+    document.body.classList.remove('print-answers');
+  });
+})();
+</script>
+</body>
+</html>

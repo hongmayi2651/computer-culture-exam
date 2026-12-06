@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}交卷成功{% endblock %}
+{% block content %}
+<div class="container">
+  <div class="done-card">
+    <span class="done-mark">✓</span>
+    <h1>交卷成功</h1>
+    <p class="done-sub">你的答卷已提交，请离开考场并保持安静。</p>
+    <div class="done-info">
+      <div><span>姓名</span><b>{{ record.name }}</b></div>
+      <div><span>准考证号</span><b>{{ record.student_id or '—' }}</b></div>
+      <div><span>班级</span><b>{{ record.class_name or '—' }}</b></div>
+      <div><span>交卷时间</span><b>{{ record.created }}</b></div>
+      <div><span>用时</span><b>{{ record.duration_used | fmt_duration }}</b></div>
+    </div>
+    <div class="done-note">
+      按考试纪律，本系统不向学生提供试卷、答案与成绩查看。<br>
+      成绩由任课教师统一公布，如有疑问请联系教师。
+    </div>
+    <a class="btn btn-ghost" href="{{ url_for('index') }}">返回首页</a>
+  </div>
+</div>
+{% endblock %}

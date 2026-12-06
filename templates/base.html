@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}计算机文化基础 · 期末考试{% endblock %}</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=app_version) }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+<header class="site-header">
+  <div class="container header-inner">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark">计</span>
+      <span class="brand-text">计算机文化基础<small>期末考试系统</small></span>
+    </a>
+    <nav class="site-nav">
+      <a href="{{ url_for('index') }}">考试</a>
+      <a href="{{ url_for('admin_page') }}">教师入口</a>
+    </nav>
+  </div>
+</header>
+
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+  <div class="container flash-wrap">
+    {% for cat, msg in messages %}<div class="flash flash-{{ cat }}">{{ msg }}</div>{% endfor %}
+  </div>
+  {% endif %}
+{% endwith %}
+
+<main class="{% block mainclass %}{% endblock %}">
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="site-footer">
+  <div class="container">《计算机文化基础》期末考试工具 · 本机运行 · 题库与成绩保存在 data 目录 · 版本 {{ app_version }}</div>
+</footer>
+{% block scripts %}{% endblock %}
+</body>
+</html>

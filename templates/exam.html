@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}{{ paper_view.name }} · 考试进行中{% endblock %}
+{% block mainclass %}exam-main{% endblock %}
+{% block content %}
+<div id="exam-app"
+     data-paper-id="{{ paper_view.id }}"
+     data-remaining-seconds="{{ paper_view.remaining_seconds if paper_view.remaining_seconds is not none else 0 }}"
+     data-total="{{ paper_view.total }}">
+  <div class="exam-bar">
+    <div class="container exam-bar-inner">
+      <div class="exam-bar-left">
+        <span class="exam-kind">{{ paper_view.student_name }}</span>
+        <span class="exam-name">{{ paper_view.student_id }} · {{ paper_view.class_name }}</span>
+      </div>
+      <div class="exam-bar-center">
+        <div class="clock"><span id="timer">--:--</span><small>剩余时间</small></div>
+      </div>
+      <div class="exam-bar-right">
+        <span class="save-hint" id="save-hint">答案自动保存</span>
+        <span class="progress-text">已答 <b id="answered-count">0</b> / {{ paper_view.total }}</span>
+        <button type="button" class="btn btn-green" id="submit-btn">交卷</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="container exam-layout">
+    <aside class="exam-nav">
+      {% if questions %}
+      <div class="nav-title">答题卡</div>
+      <div class="nav-chips" id="question-nav"></div>
+      {% endif %}
+      {% if ops %}
+      <div class="nav-title nav-title-ops">实操题</div>
+      <div class="nav-chips" id="op-nav"></div>
+      {% endif %}
+      <div class="student-card">
+        <div class="student-card-label">考生</div>
+        <div class="student-card-name">{{ paper_view.student_name }}</div>
+        <div class="student-card-meta">{{ paper_view.student_id }}<br>{{ paper_view.class_name }}</div>
+      </div>
+    </aside>
+
+    <section class="exam-body">
+      {% set ns = namespace(n = 1) %}
+      {% set saved = paper_view.answers or {} %}
+      {% for t in type_order %}
+        {% set group = questions | selectattr('type', 'equalto', t) | list %}
+        {% if group %}
+        <h2 class="type-heading"><span class="type-badge type-badge-{{ t }}">{{ type_short[t] }}</span>{{ type_labels[t] }}<span class="count-note">共 {{ group|length }} 题</span></h2>
+        {% for q in group %}
+        <div class="question-card" id="q-{{ q.qid }}" data-qid="{{ q.qid }}" data-type="{{ q.type }}">
+          <div class="q-head">
+            <span class="q-no">{{ ns.n }}</span>
+            <span class="q-module">{{ module_names.get(q.module, q.module) }}</span>
+            {% if q.score %}<span class="q-points">{{ q.score | fmt_points }} 分</span>{% endif %}
+          </div>
+          <div class="q-stem">{{ q.stem }}</div>
+          {% if q.type == 'fill' %}
+          <div class="q-options"><input class="inp fill-input" type="text" placeholder="在此输入答案" autocomplete="off" maxlength="60" value="{{ saved.get(q.qid) or '' }}"></div>
+          {% else %}
+          <div class="q-options">
+            {% for opt in q.options %}
+            {% set letter = 'ABCDEF'[loop.index0] %}
+            {% set picked = (letter in (saved.get(q.qid) or [])) if q.type == 'multiple' else (saved.get(q.qid) == letter) %}
+            <label class="option">
+              <input type="{{ 'checkbox' if q.type == 'multiple' else 'radio' }}" name="answer-{{ q.qid }}" value="{{ letter }}"{% if picked %} checked{% endif %}>
+              <span class="opt-letter">{{ letter }}</span>
+              <span class="opt-text">{{ opt }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </div>
+        {% set ns.n = ns.n + 1 %}
+        {% endfor %}
+        {% endif %}
+      {% endfor %}
+
+      {% if ops %}
+      <h2 class="type-heading ops-heading"><span class="type-badge type-badge-op">做</span>实操题<span class="count-note">共 {{ ops|length }} 题 · 合计 {{ paper_view.operation_weight | fmt_points }} 分 · 由教师评分</span></h2>
+      <p class="ops-tip">请在电脑上用真实软件（Windows 10 / Word 2010 / Excel 2010 / PowerPoint 2010）完成下列操作，把成果文件或截图上传后再交卷。上传不成功不影响其它已作答题目。</p>
+      {% for op in ops %}
+      <div class="question-card op-card" data-op-id="{{ op.op_id }}">
+        <div class="q-head">
+          <span class="q-no op-no">{{ op.max_points | fmt_points }}分</span>
+          <span class="q-module">{{ module_names.get(op.module, op.module) }}</span>
+        </div>
+        <div class="op-title">{{ op.title }}</div>
+        {% if op.attachment %}
+        <div class="op-material">
+          本题素材：<a class="link" href="{{ url_for('download_material', paper_id=paper_view.id, op_id=op.op_id) }}">下载 {{ op.attachment.display_name }}</a>
+          <span class="op-material-note">（请先下载素材再开始操作）</span>
+        </div>
+        {% endif %}
+        <div class="op-task">{{ op.task }}</div>
+        <div class="op-upload">
+          <input type="file" class="op-file" id="file-{{ op.op_id }}" multiple
+                 accept=".docx,.doc,.xlsx,.xls,.pptx,.ppt,.jpg,.jpeg,.png,.bmp,.gif,.zip,.rar,.7z,.pdf,.txt">
+          <button type="button" class="btn btn-ghost btn-sm op-upload-btn">上传成果</button>
+          <span class="op-status {{ 'ok' if op.uploaded else '' }}" id="status-{{ op.op_id }}">
+            {% if op.uploaded %}已上传 {{ (op.uploaded.get('files') or [op.uploaded])|length }} 个文件{% else %}未上传{% endif %}
+          </span>
+        </div>
+        <ul class="op-files" id="files-{{ op.op_id }}">
+          {% if op.uploaded %}{% for f in (op.uploaded.get('files') or [op.uploaded]) %}
+          <li><span class="op-file-name">{{ f.display_name }}</span>
+            <button type="button" class="op-file-del" title="删除该文件">删除</button></li>
+          {% endfor %}{% endif %}
+        </ul>
+        <p class="op-file-tip">可多次上传，每个文件单独列出；传错的文件点“删除”后可重传。</p>
+      </div>
+      {% endfor %}
+      {% elif paper_view.ops_expected %}
+      <div class="ops-tip">本场考试未抽到实操题（操作题库为空或抽题数不足），请确认教师设置。</div>
+      {% endif %}
+    </section>
+  </div>
+</div>
+
+<div class="timeup-mask" id="timeup-mask" hidden>
+  <div class="timeup-box">
+    <div>考试时间到</div>
+    <div class="timeup-sub" id="timeup-sub">正在自动交卷…</div>
+    <button type="button" class="btn btn-green" id="retry-btn" hidden>重新交卷</button>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/exam.js', v=app_version) }}"></script>{% endblock %}

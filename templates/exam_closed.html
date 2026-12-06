@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}无法查看{% endblock %}
+{% block content %}
+<div class="container">
+  <div class="closed-card">
+    <span class="closed-mark">封</span>
+    <h1>{{ message }}</h1>
+    <p class="closed-sub">如有疑问，请联系任课教师。</p>
+    <a class="btn btn-ghost" href="{{ url_for('index') }}">返回首页</a>
+  </div>
+</div>
+{% endblock %}

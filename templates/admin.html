@@ -1,0 +1,359 @@
+{% extends "base.html" %}
+{% block title %}教师后台{% endblock %}
+{% block head %}<meta name="csrf-token" content="{{ csrf }}">{% endblock %}
+{% block content %}
+<div class="container admin-wrap">
+  <div class="admin-head">
+    <h1>教师后台</h1>
+    <div class="admin-head-right">
+      <span class="admin-status-pill status-{{ state.status }}">{{ status_labels.get(state.status, state.status) }}</span>
+      <form method="post" action="{{ url_for('admin_logout') }}"><button class="btn btn-ghost btn-sm" type="submit">退出登录</button></form>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="students">班级管理</button>
+    <button class="tab" data-tab="questions">题库管理</button>
+    <button class="tab" data-tab="operations">操作题库</button>
+    <button class="tab" data-tab="paper">选题组卷</button>
+    <button class="tab" data-tab="exam">考试发布</button>
+    <button class="tab" data-tab="live">实时监考</button>
+    <button class="tab" data-tab="records">成绩管理</button>
+    <button class="tab" data-tab="stats">数据统计</button>
+  </div>
+
+  <!-- ================= 班级管理 ================= -->
+  <section class="tab-panel active" id="tab-students">
+    <div class="settings-grid">
+      <div class="settings-card">
+        <h2>班级列表</h2>
+        <div id="class-chips" class="class-chips"></div>
+        <div class="toolbar toolbar-tight">
+          <input class="inp" id="new-class" placeholder="新班级名称，如 2025级计网1班" maxlength="30">
+          <button class="btn btn-primary btn-sm" id="btn-add-class">添加班级</button>
+        </div>
+      </div>
+      <div class="settings-card">
+        <h2>导入学生名单</h2>
+        <p class="form-note">每行一名学生，格式：<b>学号,姓名,班级</b>（支持逗号、空格或 Tab 分隔；也可上传 CSV/TXT 文件）。</p>
+        <textarea class="inp" id="import-text" rows="6" placeholder="20250101,张三,2025级计网1班&#10;20250102,李四,2025级计网1班"></textarea>
+        <div class="toolbar toolbar-tight">
+          <button class="btn btn-primary btn-sm" id="btn-import-text">导入名单</button>
+          <label class="btn btn-ghost btn-sm file-label">上传 CSV/TXT<input type="file" id="import-file" accept=".csv,.txt" hidden></label>
+        </div>
+        <div class="form-note" id="import-result"></div>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <select class="inp inp-select" id="sf-class"><option value="">全部班级</option></select>
+      <input class="inp" id="sf-kw" placeholder="按学号或姓名筛选">
+      <span class="toolbar-note" id="student-total"></span>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>学号（准考证号）</th><th>姓名</th><th>班级</th><th></th></tr></thead>
+        <tbody id="student-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= 题库管理 ================= -->
+  <section class="tab-panel" id="tab-questions">
+    <div class="toolbar">
+      <select class="inp inp-select" id="f-module">
+        <option value="">全部模块</option>
+        {% for m in modules %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}
+      </select>
+      <select class="inp inp-select" id="f-type">
+        <option value="">全部题型</option>
+        {% for t in type_order %}<option value="{{ t }}">{{ type_labels[t] }}</option>{% endfor %}
+      </select>
+      <input class="inp" id="f-kw" placeholder="搜索题干关键词">
+      <button class="btn btn-ghost" id="btn-refresh-q">查询</button>
+      <button class="btn btn-primary" id="btn-add-q">+ 新增试题</button>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>ID</th><th>模块</th><th>题型</th><th>题干</th><th>难度</th><th></th></tr></thead>
+        <tbody id="q-tbody"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="q-total">共 0 题</div>
+  </section>
+
+  <!-- ================= 操作题库 ================= -->
+  <section class="tab-panel" id="tab-operations">
+    <div class="toolbar">
+      <select class="inp inp-select" id="fo-module">
+        <option value="">全部模块</option>
+        {% for m in modules %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}
+      </select>
+      <input class="inp" id="fo-kw" placeholder="搜索任务关键词">
+      <button class="btn btn-ghost" id="btn-refresh-o">查询</button>
+      <button class="btn btn-primary" id="btn-add-o">+ 新增实操题</button>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>ID</th><th>模块</th><th>标题</th><th>评分要点</th><th>参考分</th><th>提交</th><th>素材</th><th></th></tr></thead>
+        <tbody id="o-tbody"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="o-total">共 0 题</div>
+  </section>
+
+  <!-- ================= 选题组卷 ================= -->
+  <section class="tab-panel" id="tab-paper">
+    <div class="paper-editor">
+      <div class="editor-toolbar">
+        <div class="editor-title-row">
+          <input class="inp paper-name-input" id="paper-name" maxlength="50" placeholder="试卷名称（发布后作为考试名称）">
+          <span class="editor-sub" id="paper-summary-text"></span>
+        </div>
+        <div class="editor-actions">
+          <select class="inp inp-select" id="paper-select"><option value="">新建试卷…</option></select>
+          <button class="btn btn-ghost btn-sm" id="btn-new-paper">新建试卷</button>
+          <button class="btn btn-ghost btn-sm" id="btn-pick-q">选择题库题目</button>
+          <button class="btn btn-ghost btn-sm" id="btn-pick-op">选择实操题</button>
+          <button class="btn btn-ghost btn-sm" id="btn-preview-paper">试卷预览</button>
+          <button class="btn btn-ghost btn-sm danger-text" id="btn-delete-paper">删除试卷</button>
+          <button class="btn btn-primary btn-sm" id="btn-save-paper">保存试卷</button>
+        </div>
+      </div>
+      <div class="editor-body">
+        <aside class="editor-side"><div id="paper-structure"></div></aside>
+        <main class="editor-main" id="paper-detail">
+          <div class="editor-empty">试卷为空，点击“选择题库题目”开始组卷。</div>
+        </main>
+      </div>
+    </div>
+    <p class="form-note">左侧为试卷结构（按题型分组，显示题数与分值）；点击题目可在右侧查看详情、修改本题分值、编辑或移除。试卷会保存到“试卷库”，可保存多份并在“考试发布”中逐份发布；“试卷预览”可查看并打印完整试卷。</p>
+  </section>
+
+  <!-- ================= 考试发布 ================= -->
+  <section class="tab-panel" id="tab-exam">
+    <div class="exam-publish-grid">
+      <div class="settings-card publish-card">
+        <h2>考试状态</h2>
+        <div class="publish-status" id="publish-status">
+          <span class="publish-badge" id="publish-badge">加载中…</span>
+        </div>
+        <div class="publish-stats" id="publish-stats"></div>
+        <div class="paper-library">
+          <div class="paper-lib-head">试卷库<span class="form-note-inline">点击“发布”即以该试卷开考</span></div>
+          <div class="paper-lib-list" id="paper-lib-list"></div>
+        </div>
+        <div class="toolbar toolbar-tight">
+          <button class="btn btn-danger" id="btn-close-exam" hidden>收卷并结束考试</button>
+        </div>
+        <p class="form-note" id="publish-note"></p>
+      </div>
+
+      <div class="settings-card">
+        <h2>考试设置</h2>
+        <div class="f-grid">
+          <div class="field"><label class="lbl">考试时长（分钟）</label><input class="inp" type="number" id="set-duration" min="10" max="240"></div>
+          <div class="field"><label class="lbl">及格分数线</label><input class="inp" type="number" id="set-pass" min="1" max="100"></div>
+          <div class="field"><label class="lbl">换号确认口令</label><input class="inp" id="set-switch-pwd" placeholder="换号口令（留空则不修改）" autocomplete="off"></div>
+        </div>
+        <button class="btn btn-primary" id="btn-save-settings">保存设置</button>
+        <p class="form-note">试卷总分与各题分值在“选题组卷”中设置（每题可单独设分）；考试进行中不可修改，请先收卷。</p>
+        <p class="form-note">换号确认口令：同一台电脑本场已有人登录或交卷后，再换别的准考证号登录时，需监考老师输入此口令放行。</p>
+      </div>
+    </div>
+
+    <div class="settings-card settings-card-narrow">
+      <h2>修改管理员密码</h2>
+      <div class="f-grid">
+        <div class="field"><label class="lbl">当前密码</label><input class="inp" type="password" id="set-cur-pwd"></div>
+        <div class="field"><label class="lbl">新密码（至少 4 位）</label><input class="inp" type="password" id="set-new-pwd"></div>
+        <div class="field"><label class="lbl">确认新密码</label><input class="inp" type="password" id="set-new-pwd2"></div>
+      </div>
+      <button class="btn btn-primary" id="btn-save-pwd">修改密码</button>
+    </div>
+  </section>
+
+  <!-- ================= 实时监考 ================= -->
+  <section class="tab-panel" id="tab-live">
+    <div class="live-head">
+      <div class="live-head-left">
+        <span class="live-title" id="live-title">实时监考</span>
+        <span class="live-sub" id="live-sub"></span>
+      </div>
+      <div class="live-head-right">
+        <label class="live-auto"><input type="checkbox" id="live-auto" checked> 自动刷新</label>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-refresh-live">立即刷新</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-live-csv">导出当前快照 CSV</button>
+      </div>
+    </div>
+
+    <div class="live-stats" id="live-stats"></div>
+    <div class="live-alert" id="live-alert" hidden></div>
+
+    <div class="table-wrap">
+      <table class="table table-compact live-table">
+        <thead><tr>
+          <th>学号</th><th>姓名</th><th>班级</th><th>状态</th><th>IP</th>
+          <th>答题</th><th>实操</th><th>剩余</th><th>静默</th><th>刷新</th><th></th>
+        </tr></thead>
+        <tbody id="live-tbody"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="live-total"></div>
+
+    <div class="settings-card live-switch-card">
+      <h2>本机换号流水</h2>
+      <p class="form-note">同一台电脑上换准考证号并放行的记录（含放行时间）。用于考后追查替考，最多保留最近 200 条。</p>
+      <div class="table-wrap">
+        <table class="table table-compact">
+          <thead><tr><th>时间</th><th>机器 IP</th><th>原考生</th><th>改为</th><th>原考生是否已交卷</th></tr></thead>
+          <tbody id="live-switch-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 成绩管理 ================= -->
+  <section class="tab-panel" id="tab-records">
+    <div class="toolbar">
+      <input class="inp" id="fr-search" placeholder="按学号或姓名筛选">
+      <select class="inp inp-select" id="fr-class"><option value="">全部班级</option></select>
+      <button class="btn btn-ghost" id="btn-refresh-r">刷新</button>
+      <a class="btn btn-ghost" href="{{ url_for('export_records_csv') }}" id="btn-export">导出成绩 CSV</a>
+      <span class="toolbar-note">批改时可在线预览图片/PDF，Office 文件请下载后批改</span>
+    </div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>学号</th><th>姓名</th><th>班级</th><th>理论分</th><th>实操分</th><th>总分</th><th>上传</th><th>时间</th><th></th></tr></thead>
+        <tbody id="r-tbody"></tbody>
+      </table>
+    </div>
+    <div class="pager" id="r-total"></div>
+  </section>
+
+  <!-- ================= 数据统计 ================= -->
+  <section class="tab-panel" id="tab-stats">
+    <div id="stats-content" class="stats-loading">正在加载…</div>
+  </section>
+</div>
+
+<!-- ================= 弹窗 ================= -->
+<div class="modal-backdrop" id="q-modal" hidden>
+  <div class="modal">
+    <h3 id="q-modal-title">新增试题</h3>
+    <form id="q-form">
+      <div class="f-grid">
+        <div class="field"><label class="lbl">模块</label><select class="inp" id="qf-module">{% for m in modules %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label class="lbl">题型</label><select class="inp" id="qf-type">{% for t in type_order %}<option value="{{ t }}">{{ type_labels[t] }}</option>{% endfor %}</select></div>
+        <div class="field f-full"><label class="lbl">题干</label><textarea class="inp" id="qf-stem" rows="3"></textarea></div>
+        <div class="field f-full"><label class="lbl">选项</label><div id="qf-options"></div></div>
+        <div class="field f-full"><label class="lbl">答案</label><div id="qf-answer"></div></div>
+        <div class="field f-full"><label class="lbl">解析</label><textarea class="inp" id="qf-explanation" rows="2"></textarea></div>
+        <div class="field"><label class="lbl">难度</label><select class="inp" id="qf-difficulty"><option value="1">1 · 简单</option><option value="2" selected>2 · 中等</option><option value="3">3 · 较难</option></select></div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="q-modal-cancel">取消</button>
+        <button type="submit" class="btn btn-primary">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="o-modal" hidden>
+  <div class="modal">
+    <h3 id="o-modal-title">新增实操题</h3>
+    <form id="o-form">
+      <div class="f-grid">
+        <div class="field"><label class="lbl">模块</label><select class="inp" id="of-module">{% for m in modules %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}</select></div>
+        <div class="field"><label class="lbl">提交类型</label><select class="inp" id="of-submit"><option value="file">成果文件（docx/xlsx/pptx）</option><option value="screenshot">操作截图（图片）</option></select></div>
+        <div class="field f-full"><label class="lbl">标题</label><input class="inp" id="of-title" maxlength="60"></div>
+        <div class="field f-full"><label class="lbl">任务要求（学生按步骤操作，最后一条写清保存与上传要求）</label><textarea class="inp" id="of-task" rows="6"></textarea></div>
+        <div class="field f-full"><label class="lbl">评分要点（每行一条，供教师逐条核对评分）</label><textarea class="inp" id="of-reqs" rows="4"></textarea></div>
+        <div class="field"><label class="lbl">参考分值</label><input class="inp" type="number" id="of-points" min="1" max="30" value="10"></div>
+        <div class="field f-full">
+          <label class="lbl">素材附件（学生考试页可下载）</label>
+          <div class="material-row">
+            <span id="of-material-name" class="td-dim">无素材</span>
+            <label class="btn btn-ghost btn-sm file-label">选择素材<input type="file" id="of-material-file" hidden accept=".zip,.rar,.7z,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.pdf,.txt,.jpg,.jpeg,.png,.bmp"></label>
+            <button type="button" class="btn btn-ghost btn-sm" id="of-material-upload" disabled>上传素材</button>
+            <button type="button" class="btn btn-ghost btn-sm danger-text" id="of-material-delete" hidden>删除素材</button>
+          </div>
+          <p class="form-note">提示：新增实操题需先保存题目，再上传素材。</p>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-ghost" id="o-modal-cancel">关闭</button>
+        <button type="submit" class="btn btn-primary">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="g-modal" hidden>
+  <div class="modal modal-wide">
+    <h3 id="g-modal-title">批改实操题</h3>
+    <div id="g-body"></div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="g-modal-cancel">关闭</button>
+      <button type="button" class="btn btn-primary" id="g-modal-save">保存分数</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="pick-q-modal" hidden>
+  <div class="modal modal-wide">
+    <h3>选择题库题目（理论题）</h3>
+    <div class="toolbar">
+      <select class="inp inp-select" id="pk-module">
+        <option value="">全部模块</option>
+        {% for m in modules %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}
+      </select>
+      <select class="inp inp-select" id="pk-type">
+        <option value="">全部题型</option>
+        {% for t in type_order %}<option value="{{ t }}">{{ type_labels[t] }}</option>{% endfor %}
+      </select>
+      <input class="inp" id="pk-kw" placeholder="搜索题干关键词">
+    </div>
+    <div class="table-wrap pick-table">
+      <table class="table table-compact">
+        <thead><tr><th class="col-check"><input type="checkbox" id="pk-check-all" title="全选当前列表"></th><th>ID</th><th>模块</th><th>题型</th><th>题干</th></tr></thead>
+        <tbody id="pk-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions">
+      <span class="mr-auto" id="pk-count">已选 0 题</span>
+      <button type="button" class="btn btn-ghost" id="pk-cancel">取消</button>
+      <button type="button" class="btn btn-primary" id="pk-add">加入试卷</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="pick-op-modal" hidden>
+  <div class="modal modal-wide">
+    <h3>选择实操题</h3>
+    <div class="toolbar">
+      <select class="inp inp-select" id="po-module">
+        <option value="">全部模块</option>
+        {% for m in modules %}<option value="{{ m.key }}">{{ m.name }}</option>{% endfor %}
+      </select>
+      <input class="inp" id="po-kw" placeholder="搜索任务关键词">
+    </div>
+    <div class="table-wrap pick-table">
+      <table class="table table-compact">
+        <thead><tr><th class="col-check"><input type="checkbox" id="po-check-all" title="全选当前列表"></th><th>ID</th><th>模块</th><th>标题</th><th>参考分</th><th>素材</th></tr></thead>
+        <tbody id="po-tbody"></tbody>
+      </table>
+    </div>
+    <div class="modal-actions">
+      <span class="mr-auto" id="po-count">已选 0 题</span>
+      <button type="button" class="btn btn-ghost" id="po-cancel">取消</button>
+      <button type="button" class="btn btn-primary" id="po-add">加入试卷</button>
+    </div>
+  </div>
+</div>
+
+<script type="application/json" id="settings-data">{{ settings | tojson }}</script>
+<script type="application/json" id="type-labels-data">{{ type_labels | tojson }}</script>
+<script type="application/json" id="module-names-data">{{ module_names | tojson }}</script>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/admin.js', v=app_version) }}"></script>{% endblock %}

@@ -8,7 +8,7 @@
       教师收卷 → 在成绩管理中在线预览/下载学生成果并批改、导出成绩。
 
 技术：Python + Flask，数据以 JSON 文件存储，无需数据库。
-启动：python app.py 或双击 start.bat，浏览器访问 http://127.0.0.1:5050
+启动：python app.py 或双击 start.bat；本机访问 http://127.0.0.1:5050，局域网设备访问本机 IPv4 地址
 """
 import csv
 import hashlib
@@ -2820,6 +2820,26 @@ def open_browser_when_ready(url="http://127.0.0.1:%d" % PORT, timeout=15.0):
                 pass
 
 
+def get_lan_ipv4_addresses():
+    import socket
+
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            address = sock.getsockname()[0]
+        if not address.startswith(("127.", "169.254.")):
+            return [address]
+    except OSError:
+        pass
+
+    try:
+        results = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+    except socket.gaierror:
+        return []
+    return sorted({item[4][0] for item in results
+                   if not item[4][0].startswith(("127.", "169.254."))})
+
+
 if __name__ == "__main__":
     for d in (EXAM_DIR, UPLOAD_DIR, MATERIAL_DIR, LIVE_DIR):
         os.makedirs(d, exist_ok=True)
@@ -2828,7 +2848,14 @@ if __name__ == "__main__":
         threading.Thread(target=open_browser_when_ready, daemon=True).start()
     print("=" * 62)
     print("《计算机文化基础》期末考试工具（正式考试）")
-    print("  学生入口   http://127.0.0.1:%d" % PORT)
-    print("  教师后台   http://127.0.0.1:%d/admin" % PORT)
+    print("  本机学生入口   http://127.0.0.1:%d" % PORT)
+    print("  本机教师后台   http://127.0.0.1:%d/admin" % PORT)
+    lan_addresses = get_lan_ipv4_addresses()
+    if lan_addresses:
+        for address in lan_addresses:
+            print("  局域网学生入口 http://%s:%d" % (address, PORT))
+            print("  局域网教师后台 http://%s:%d/admin" % (address, PORT))
+    else:
+        print("  未能自动获取局域网 IPv4 地址，请在命令行运行 ipconfig 查询")
     print("=" * 62)
-    app.run(host="127.0.0.1", port=PORT, debug=False, threaded=True)
+    app.run(host="0.0.0.0", port=PORT, debug=False, threaded=True)

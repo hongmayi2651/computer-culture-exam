@@ -1029,6 +1029,11 @@ def start():
     if student.get("class") != class_name:
         flash("所选班级与该准考证号不一致，请重新选择", "error")
         return redirect(url_for("index"))
+    roster = state.get("student_roster")
+    if isinstance(roster, list) and not any(
+            s.get("id") == student_id and s.get("class") == class_name for s in roster):
+        flash("本场考试未对该班级开放，请联系监考老师", "error")
+        return redirect(url_for("index"))
 
     # —— 已交卷直接拒绝：放在换号校验之前，免得老师白输一次口令 ——
     for r in load_records():
@@ -1736,7 +1741,9 @@ def api_exam_state():
     if err:
         return err
     state = load_exam_state()
-    students = load_students()["students"]
+    all_students = load_students()["students"]
+    roster = state.get("student_roster")
+    students = roster if isinstance(roster, list) else all_students
     records = [r for r in load_records() if r.get("session_id") == state.get("session_id")]
     open_papers = 0
     if os.path.isdir(EXAM_DIR):
@@ -1756,7 +1763,7 @@ def api_exam_state():
         "status_label": STATUS_LABELS.get(state["status"], state["status"]),
         "stats": {
             "students": len(students),
-            "classes": len(load_students()["classes"]),
+            "classes": len({s.get("class") for s in students if s.get("class")}),
             "submitted": len(records),
             "open_papers": open_papers,
             "pending_grade": sum(1 for r in records if not r.get("graded")),
@@ -1765,6 +1772,7 @@ def api_exam_state():
         "current_paper": {"id": current.get("paper_id"),
                           "name": current.get("name")},
         "settings": masked_exam_settings(),
+        "classes": sorted({s.get("class") for s in all_students if s.get("class")}),
     })
 
 
@@ -1775,12 +1783,20 @@ def api_publish_exam():
         return err
     body = request.get_json(silent=True) or {}
     paper_id = (body.get("paper_id") or "").strip()
+    class_name = (body.get("class_name") or "").strip()
     state = load_exam_state()
     if state["status"] == "running":
         return jsonify({"error": "考试已在进行中，请先收卷"}), 400
     students = load_students()["students"]
     if not students:
         return jsonify({"error": "请先在“班级管理”中导入学生名单"}), 400
+    classes = {s.get("class", "") for s in students if s.get("class")}
+    if class_name and class_name not in classes:
+        return jsonify({"error": "所选班级不存在，请刷新后重试"}), 400
+    student_roster = [s for s in students
+                      if not class_name or s.get("class") == class_name]
+    if not student_roster:
+        return jsonify({"error": "所选班级没有考生"}), 400
     paper = find_paper(paper_id)
     if paper is None:
         return jsonify({"error": "请先选择要发布的试卷（可到“选题组卷”中保存试卷）"}), 400
@@ -1811,12 +1827,13 @@ def api_publish_exam():
             "status": "running",
             "session_id": uuid.uuid4().hex[:12],
             "title": title,
+            "class_name": class_name,
             "published_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "closed_at": None,
             "student_roster": [
                 {"id": s.get("id", ""), "name": s.get("name", ""),
                  "class": s.get("class", "")}
-                for s in students
+                for s in student_roster
             ],
             "paper": snapshot,
         })
@@ -1908,7 +1925,8 @@ def build_live_board():
     now = time.time()
     state = load_exam_state()
     session_id = state.get("session_id")
-    students = load_students()["students"]
+    roster = state.get("student_roster")
+    students = roster if isinstance(roster, list) else load_students()["students"]
 
     exams = {}
     if os.path.isdir(EXAM_DIR):
@@ -2041,6 +2059,7 @@ def build_live_board():
         "session_id": session_id,
         "status": state.get("status"),
         "title": state.get("title", ""),
+        "class_name": state.get("class_name", ""),
         "published_at": state.get("published_at", ""),
         "closed_at": state.get("closed_at", ""),
         "now": now,

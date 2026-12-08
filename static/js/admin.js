@@ -1128,9 +1128,13 @@
   }
 
   function publishPaper(p) {
-    if (!window.confirm('发布试卷「' + p.name + '」？\n\n发布后学生即可凭准考证号进入考试。')) return;
-    api('POST', '/api/admin/exam/publish', { paper_id: p.id }).then(function (d) {
-      toast('考试已发布：「' + p.name + '」（理论 ' + d.counts.theory + ' 题、实操 ' + d.counts.operations + ' 题）');
+    var className = document.getElementById('publish-class').value;
+    var scope = className ? '班级：' + className : '全部班级';
+    if (!window.confirm('发布试卷「' + p.name + '」？\n范围：' + scope +
+        '\n\n发布后符合范围的学生即可凭准考证号进入考试。')) return;
+    api('POST', '/api/admin/exam/publish', { paper_id: p.id, class_name: className }).then(function (d) {
+      toast('考试已发布：「' + p.name + '」（' + scope + '，理论 ' +
+        d.counts.theory + ' 题、实操 ' + d.counts.operations + ' 题）');
       loadExamState();
     }).catch(function (e) { toast(e.message, false); });
   }
@@ -1198,6 +1202,21 @@
         var d = arr[0];
         d.papers = arr[1].papers || [];
         var st = d.state;
+        var classSelect = document.getElementById('publish-class');
+        var selectedClass = st.status === 'running' ? (st.class_name || '') : classSelect.value;
+        classSelect.textContent = '';
+        var allClasses = document.createElement('option');
+        allClasses.value = '';
+        allClasses.textContent = '全部班级';
+        classSelect.appendChild(allClasses);
+        (d.classes || []).forEach(function (name) {
+          var option = document.createElement('option');
+          option.value = name;
+          option.textContent = name;
+          classSelect.appendChild(option);
+        });
+        classSelect.value = selectedClass;
+        classSelect.disabled = st.status === 'running';
         var badge = document.getElementById('publish-badge');
         badge.className = 'publish-badge status-' + st.status;
         badge.textContent = d.status_label;
@@ -1214,7 +1233,8 @@
         if (st.status === 'running') {
           closeBtn.hidden = false;
           note.textContent = '考试进行中（发布于 ' + (st.published_at || '') + '，试卷「' +
-            ((d.current_paper || {}).name || '—') + '」）。收卷后所有未交卷学生将按当前作答自动交卷，' +
+            ((d.current_paper || {}).name || '—') + '」，范围：' +
+            (st.class_name || '全部班级') + '）。收卷后所有未交卷学生将按当前作答自动交卷，' +
             '且学生不能查看试卷、答案与成绩。';
         } else {
           closeBtn.hidden = true;
@@ -1476,8 +1496,11 @@
   function renderLive(d) {
     document.getElementById('live-title').textContent = '实时监考 · ' + (d.title || '未发布考试');
     var sub = '';
-    if (d.status === 'running') sub = '场次 ' + (d.session_id || '') + ' · 发布于 ' + (d.published_at || '');
-    else if (d.status === 'closed') sub = '已收卷（' + (d.closed_at || '') + '），本页为收卷时状态';
+    var scope = d.class_name || '全部班级';
+    if (d.status === 'running') sub = '场次 ' + (d.session_id || '') + ' · ' +
+      scope + ' · 发布于 ' + (d.published_at || '');
+    else if (d.status === 'closed') sub = '场次 ' + (d.session_id || '') + ' · ' + scope +
+      ' · 已收卷（' + (d.closed_at || '') + '），本页为收卷时状态';
     else sub = '考试未发布，以下为最近名单状态';
     document.getElementById('live-sub').textContent = sub;
     renderLiveStats(d);

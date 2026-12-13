@@ -43,7 +43,7 @@ IP_LOCK_FILE = os.path.join(DATA_DIR, "ip_locks.json")
 PAPERS_FILE = os.path.join(DATA_DIR, "papers.json")
 LIVE_DIR = os.path.join(DATA_DIR, "live")              # 实时监考：每名考生一个心跳小文件
 SWITCH_AUDIT_FILE = os.path.join(DATA_DIR, "switch_audit.json")
-CONFIG_FILE = os.path.join(BASE_DIR, "config.json")
+CONFIG_FILE = os.environ.get("EXAM_CONFIG_FILE", os.path.join(BASE_DIR, "config.json"))
 
 PORT = int(os.environ.get("PORT", "5050"))
 APP_VERSION = "2026.12.06-3"

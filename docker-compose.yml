@@ -1,0 +1,19 @@
+services:
+  exam:
+    image: computer-culture-exam:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: computer-culture-exam
+    restart: unless-stopped
+    environment:
+      PORT: "5050"
+      EXAM_NO_BROWSER: "1"
+      EXAM_CONFIG_FILE: /app/data/config.json
+    ports:
+      - "5050:5050"
+    volumes:
+      - exam-data:/app/data
+
+volumes:
+  exam-data:

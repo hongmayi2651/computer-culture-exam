@@ -1,6 +1,10 @@
 /config.json
 /data/
 /docs/
+!/docs/
+docs/*
+!/docs/部署-Rocky-Linux-9.md
+!/docs/Docker部署-Rocky-Linux-9.md
 /scripts/
 __pycache__/
 *.py[cod]

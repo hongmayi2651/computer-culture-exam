@@ -49,6 +49,9 @@
 
 ## 安装与启动
 
+Rocky Linux 9 的生产部署与 systemd 开机自启说明见 [部署-Rocky-Linux-9.md](docs/部署-Rocky-Linux-9.md)。
+Rocky Linux 9 的 Docker 镜像构建与 Compose 部署说明见 [Docker部署-Rocky-Linux-9.md](docs/Docker部署-Rocky-Linux-9.md)。
+
 需要 Python 3.8+（Windows 10 自带环境即可）。
 
 ```bash

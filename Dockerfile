@@ -21,6 +21,7 @@ COPY --chown=10001:10001 static/ ./static/
 COPY --chown=10001:10001 data/questions/ ./data/questions/
 COPY --chown=10001:10001 data/operations/ ./data/operations/
 COPY --chown=10001:10001 data/materials/ ./data/materials/
+COPY --chown=10001:10001 config.json ./data/config.json
 
 RUN mkdir -p \
       /app/data/exams \

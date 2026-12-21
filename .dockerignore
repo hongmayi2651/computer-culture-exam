@@ -4,7 +4,6 @@ venv
 __pycache__
 *.py[cod]
 
-config.json
 data/students.json
 data/records.json
 data/papers.json

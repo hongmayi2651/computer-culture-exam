@@ -3,6 +3,8 @@
 本文介绍如何在 Rocky Linux 9 上构建本项目镜像，并通过 Docker Compose 启动。应用使用 Gunicorn 运行；题库、实操题素材、管理员配置、考试记录和学生上传文件保存在 Docker 命名卷中。
 
 > 镜像会包含构建时的 `data/questions/`、`data/operations/` 和 `data/materials/`。这些目录中应只放题库和教师提供的实操题素材，不要放学生名单、成绩、上传成果或密码配置。构建上下文中的个人运行数据会由 `.dockerignore` 排除。
+>
+> 当前 Dockerfile 也会把项目根目录的 `config.json` 复制为镜像内的 `/app/data/config.json`。该文件包含管理员口令等敏感配置：镜像应仅保存在可信的私有仓库或服务器，不要公开推送。
 
 ## 1. 前置准备
 
@@ -36,9 +38,11 @@ static/
 data/questions/
 data/operations/
 data/materials/
+config.json
 ```
 
 `data/` 通常不提交到 Git，因此从 Git 克隆后，必须把经确认的题库 JSON 和实操题素材目录复制到服务器构建目录。没有这些文件，镜像无法包含本项目的题库和实操题。
+`config.json` 也不提交到 Git；要把 Windows 上的管理员密码和考试设置放进镜像，需先将旧服务器的 `config.json` 安全复制到 Linux 构建目录的项目根目录，再构建镜像。现在 Dockerfile 会将它打包进镜像。
 
 迁移时只复制题库和教师素材：
 
@@ -81,6 +85,8 @@ curl -I http://127.0.0.1:5050/admin
 - 教师后台：`http://服务器局域网IP:5050/admin`
 
 首次启动会在持久化卷内创建配置，初始管理员密码为 `admin123`，换号口令默认是 `147147`。首次进入后台后立即修改两项口令。
+
+> **已有数据卷的重要说明：** Docker 只会在首次把空命名卷挂载到容器时，将镜像中的 `/app/data/` 初始内容复制进卷。若 `exam-data` 已存在，重建镜像不会覆盖卷内已有的 `config.json`。因此已运行过的服务器即使重新构建并部署新镜像，也需单独把新镜像内的 `/app/data/config.json` 复制到现有卷一次，或按“备份与恢复”流程在数据停机备份后将配置放入卷中。不要删除卷来触发初始化，否则会丢失名单、试卷等数据。
 
 ## 4. 配置 Rocky Linux 防火墙
 

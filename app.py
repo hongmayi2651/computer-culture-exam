@@ -2562,6 +2562,22 @@ def _export_student_row(student, records, exams):
     ]
 
 
+def _export_student_folder_name(student_id, name):
+    def safe_component(value, fallback):
+        value = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", str(value or ""))
+        value = value.strip(" .")
+        if not value:
+            return fallback
+        if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", value, re.I):
+            value = "_" + value
+        return value
+
+    return "%s_%s" % (
+        safe_component(student_id, "未知学号"),
+        safe_component(name, "未知姓名"),
+    )
+
+
 @app.get("/admin/export/candidates.zip")
 def export_candidates_zip():
     if not session.get("admin"):
@@ -2659,8 +2675,10 @@ def export_candidates_zip():
                             continue
                         path = os.path.join(UPLOAD_DIR, record_id, filename)
                         if os.path.isfile(path):
-                            archive.write(path, "学生成果/%s/%s/%s" %
-                                          (record_id, op_id, filename))
+                            student_folder = _export_student_folder_name(
+                                record.get("student_id"), record.get("name"))
+                            archive.write(path, "学生成果/%s/%s/%s/%s" %
+                                          (student_folder, record_id, op_id, filename))
 
         archive.writestr("考试记录.csv", "\ufeff" + record_csv.getvalue())
 
@@ -2671,11 +2689,14 @@ def export_candidates_zip():
                                  json.dumps(paper, ensure_ascii=False, indent=2))
                 folder = os.path.join(UPLOAD_DIR, paper_id)
                 if os.path.isdir(folder):
+                    student_folder = _export_student_folder_name(
+                        paper.get("student_id"), paper.get("student_name"))
                     for filename in os.listdir(folder):
                         if (re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", filename)
                                 and os.path.isfile(os.path.join(folder, filename))):
                             archive.write(os.path.join(folder, filename),
-                                          "进行中成果/%s/%s" % (paper_id, filename))
+                                          "进行中成果/%s/%s/%s" %
+                                          (student_folder, paper_id, filename))
 
         archive.writestr("说明.txt",
                          "本压缩包包含所选范围内的考生清单、完整交卷记录/答卷、"

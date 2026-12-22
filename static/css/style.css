@@ -568,6 +568,14 @@ textarea.inp { resize: vertical; }
 .grade-op-task { font-size: 13px; color: var(--ink-2); white-space: pre-wrap; max-height: 130px; overflow-y: auto; background: #F7F9F6; border-radius: var(--radius); padding: 8px 12px; margin-bottom: 8px; }
 .grade-op-input { display: flex; align-items: center; gap: 10px; }
 .grade-op-input .inp { width: 90px; }
+.grade-rubric-list { display: grid; gap: 7px; margin: 10px 0; }
+.grade-rubric-item { display: grid; grid-template-columns: minmax(0, 1fr) 90px 20px; align-items: center; gap: 8px; font-size: 13px; }
+.grade-rubric-text { white-space: pre-wrap; }
+.grade-rubric-item .inp { width: 90px; }
+.grade-rubric-unit, .grade-rubric-total > span { color: var(--ink-2); font-size: 12px; }
+.grade-rubric-total { border-top: 1px solid var(--line); padding-top: 9px; }
+.grade-rubric-sum { font-weight: 700; min-width: 34px; }
+.grade-rubric-sum.over-limit { color: var(--red); }
 
 /* 统计 */
 .stats-loading { color: var(--ink-2); font-size: 14px; padding: 20px 0; }

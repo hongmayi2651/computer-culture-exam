@@ -1807,29 +1807,71 @@
         task.className = 'grade-op-task';
         task.textContent = op.task;
         box.appendChild(task);
-        var reqs = document.createElement('div');
-        reqs.className = 'grade-op-task';
-        reqs.textContent = '评分要点：' + (op.requirements || []).join('；');
-        box.appendChild(reqs);
-        var inputRow = document.createElement('div');
-        inputRow.className = 'grade-op-input';
-        var lbl = document.createElement('span');
-        lbl.textContent = '得分';
-        var inp = document.createElement('input');
-        inp.className = 'inp';
-        inp.type = 'number';
-        inp.min = '0';
-        inp.max = String(op.max_points);
-        inp.step = '0.5';
-        inp.dataset.opId = op.op_id;
-        if (op.score !== null && op.score !== undefined) inp.value = op.score;
-        var unit = document.createElement('span');
-        unit.textContent = '/ ' + op.max_points + ' 分';
-        inputRow.appendChild(lbl);
-        inputRow.appendChild(inp);
-        inputRow.appendChild(unit);
-        box.appendChild(inputRow);
+        var requirements = op.requirements || [];
+        var rubricScores = Array.isArray(op.rubric_scores) ? op.rubric_scores : [];
+        if (op.score !== null && op.score !== undefined && !rubricScores.length) {
+          var legacyNote = document.createElement('div');
+          legacyNote.className = 'grade-op-task';
+          legacyNote.textContent = '当前已有总分 ' + op.score +
+            ' 分（尚无逐条评分记录）；录入各评分要点得分后将按分项重新汇总。';
+          box.appendChild(legacyNote);
+        }
+        var rubricList = document.createElement('div');
+        rubricList.className = 'grade-rubric-list';
+        var totalRow = document.createElement('div');
+        totalRow.className = 'grade-op-input grade-rubric-total';
+        var totalLabel = document.createElement('b');
+        totalLabel.textContent = '本题合计';
+        var totalValue = document.createElement('output');
+        totalValue.className = 'grade-rubric-sum';
+        totalValue.textContent = '0';
+        totalRow.appendChild(totalLabel);
+        totalRow.appendChild(totalValue);
+        var totalMax = document.createElement('span');
+        totalMax.textContent = '/ ' + op.max_points + ' 分';
+        totalRow.appendChild(totalMax);
+
+        requirements.forEach(function (requirement, index) {
+          var row = document.createElement('label');
+          row.className = 'grade-rubric-item';
+          var text = document.createElement('span');
+          text.className = 'grade-rubric-text';
+          text.textContent = (index + 1) + '. ' + requirement;
+          var scoreInput = document.createElement('input');
+          scoreInput.className = 'inp';
+          scoreInput.type = 'number';
+          scoreInput.min = '0';
+          scoreInput.max = String(op.max_points);
+          scoreInput.step = '0.1';
+          scoreInput.dataset.opId = op.op_id;
+          scoreInput.dataset.rubricIndex = String(index);
+          if (rubricScores[index] !== undefined && rubricScores[index] !== null) {
+            scoreInput.value = rubricScores[index];
+          }
+          scoreInput.setAttribute('aria-label', '评分要点 ' + (index + 1) + ' 得分');
+          var unit = document.createElement('span');
+          unit.className = 'grade-rubric-unit';
+          unit.textContent = '分';
+          row.appendChild(text);
+          row.appendChild(scoreInput);
+          row.appendChild(unit);
+          rubricList.appendChild(row);
+          scoreInput.addEventListener('input', function () {
+            var sum = 0;
+            rubricList.querySelectorAll('input[data-rubric-index]').forEach(function (input) {
+              var value = parseFloat(input.value);
+              if (input.value.trim() !== '' && !isNaN(value)) sum += value;
+            });
+            totalValue.textContent = String(Math.round(sum * 10) / 10);
+            totalValue.classList.toggle('over-limit', sum > Number(op.max_points));
+          });
+        });
+        box.appendChild(rubricList);
+        box.appendChild(totalRow);
         body.appendChild(box);
+        rubricList.querySelectorAll('input[data-rubric-index]').forEach(function (input) {
+          input.dispatchEvent(new Event('input'));
+        });
       });
       if (!(rec.operations || []).length) {
         body.textContent = '该场考试没有实操题。';
@@ -1843,15 +1885,24 @@
   });
   document.getElementById('g-modal-save').addEventListener('click', function () {
     if (!gradeRecordId) return;
-    var scores = {};
+    var rubricScores = {};
     var allValid = true;
-    document.querySelectorAll('#g-body input[data-op-id]').forEach(function (inp) {
-      var v = parseFloat(inp.value);
-      if (inp.value.trim() === '' || isNaN(v)) { allValid = false; return; }
-      scores[inp.dataset.opId] = v;
+    document.querySelectorAll('#g-body input[data-rubric-index]').forEach(function (inp) {
+      var value = parseFloat(inp.value);
+      if (inp.value.trim() === '' || isNaN(value) || value < 0) {
+        allValid = false;
+        inp.setCustomValidity('请输入不小于 0 的分数');
+        inp.reportValidity();
+        return;
+      }
+      inp.setCustomValidity('');
+      var opId = inp.dataset.opId;
+      if (!rubricScores[opId]) rubricScores[opId] = [];
+      rubricScores[opId][Number(inp.dataset.rubricIndex)] = value;
     });
-    if (!allValid) { toast('请填写每道题的分数', false); return; }
-    api('POST', '/api/admin/record/' + gradeRecordId + '/grade', { scores: scores }).then(function (d) {
+    if (!allValid) { toast('请填写所有评分要点的有效分数', false); return; }
+    api('POST', '/api/admin/record/' + gradeRecordId + '/grade',
+      { rubric_scores: rubricScores }).then(function (d) {
       toast('已保存，总分 ' + d.final_score);
       document.getElementById('g-modal').hidden = true;
       loadRecords();

@@ -2727,11 +2727,36 @@ def api_grade_record(record_id):
         record = next((r for r in records if r["id"] == record_id), None)
         if record is None:
             return jsonify({"error": "记录不存在"}), 404
-        scores = (request.get_json(silent=True) or {}).get("scores") or {}
-        if not isinstance(scores, dict):
+        payload = request.get_json(silent=True) or {}
+        rubric_scores = payload.get("rubric_scores")
+        scores = payload.get("scores") or {}
+        if rubric_scores is not None and not isinstance(rubric_scores, dict):
+            return jsonify({"error": "评分要点得分参数错误"}), 400
+        if rubric_scores is None and not isinstance(scores, dict):
             return jsonify({"error": "参数错误"}), 400
         for op in record.get("operations") or []:
-            if op["op_id"] in scores:
+            if rubric_scores is not None:
+                op_id = op.get("op_id")
+                if op_id not in rubric_scores:
+                    return jsonify({"error": "「%s」尚未提交逐条评分" % op.get("title", "")}), 400
+                requirements = op.get("requirements") or []
+                values = rubric_scores[op_id]
+                if not isinstance(values, list) or len(values) != len(requirements):
+                    return jsonify({"error": "「%s」评分要点数量不匹配" % op.get("title", "")}), 400
+                try:
+                    item_scores = [round(float(value), 1) for value in values]
+                except (TypeError, ValueError):
+                    return jsonify({"error": "「%s」有评分要点分数格式不正确" % op.get("title", "")}), 400
+                if any(not (0 <= value <= float(op["max_points"])) for value in item_scores):
+                    return jsonify({"error": "「%s」单项分数须在 0~%s 之间" %
+                                    (op.get("title", ""), op["max_points"])}), 400
+                total_score = round(sum(item_scores), 1)
+                if total_score > float(op["max_points"]):
+                    return jsonify({"error": "「%s」评分要点合计不能超过本题满分 %s 分" %
+                                    (op.get("title", ""), op["max_points"])}), 400
+                op["rubric_scores"] = item_scores
+                op["score"] = total_score
+            elif op["op_id"] in scores:
                 try:
                     s = round(float(scores[op["op_id"]]), 1)
                 except (TypeError, ValueError):
@@ -2739,6 +2764,7 @@ def api_grade_record(record_id):
                 if not (0 <= s <= op["max_points"]):
                     return jsonify({"error": "「%s」分数须在 0~%s 之间" % (op["title"], op["max_points"])}), 400
                 op["score"] = s
+                op.pop("rubric_scores", None)
         recalc_record(record)
         save_records(records)
     return jsonify({"ok": True, "final_score": record["final_score"], "graded": record["graded"]})

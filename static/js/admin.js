@@ -1127,6 +1127,51 @@
     sp.placeholder = settings.exam.switch_password_set ? '已设置，留空则不修改' : '未设置（默认 147147）';
   }
 
+  var aiModelOptions = [];
+
+  function fillModelSelect(select, options, current, emptyLabel) {
+    select.textContent = '';
+    var empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = emptyLabel;
+    select.appendChild(empty);
+    var seen = {};
+    options.forEach(function (m) {
+      if (seen[m]) return;
+      seen[m] = true;
+      var o = document.createElement('option');
+      o.value = m;
+      o.textContent = m;
+      select.appendChild(o);
+    });
+    if (current && !seen[current]) {
+      var cur = document.createElement('option');
+      cur.value = current;
+      cur.textContent = current + '（当前已保存）';
+      select.appendChild(cur);
+    }
+    select.value = current || '';
+  }
+
+  function fillAiSettings() {
+    var ai = settings.ai || {};
+    var enabled = document.getElementById('ai-enabled');
+    if (!enabled) return;
+    enabled.checked = !!ai.enabled;
+    document.getElementById('ai-base-url').value = ai.base_url || '';
+    document.getElementById('ai-timeout').value = ai.timeout || 90;
+    var keyInput = document.getElementById('ai-api-key');
+    keyInput.value = '';
+    keyInput.placeholder = ai.api_key_set ? '已设置，留空则不修改' : '未设置，填写 API Key';
+    fillModelSelect(document.getElementById('ai-model'), aiModelOptions, ai.model || '',
+      '请先点击“拉取模型”选择模型');
+    fillModelSelect(document.getElementById('ai-vision-model'), aiModelOptions, ai.vision_model || '',
+      '（留空：使用上面的模型）');
+    document.getElementById('ai-models-hint').textContent =
+      aiModelOptions.length ? ('已获取 ' + aiModelOptions.length + ' 个模型，可在下拉框中选择') : '';
+  }
+  fillAiSettings();
+
   function publishPaper(p) {
     var className = document.getElementById('publish-class').value;
     var scope = className ? '班级：' + className : '全部班级';
@@ -1242,7 +1287,7 @@
             ? '上次收卷时间：' + (st.closed_at || '') + '。已提交的成绩保留；可在上方试卷库选择试卷再次发布。'
             : '请在上方试卷库中选择一份已保存的试卷，点击“发布此试卷”开考。';
         }
-        settings = { exam: d.settings };
+        settings = { exam: d.settings, ai: settings.ai || {} };
         fillSettings();
       }).catch(function (e) { toast(e.message, false); });
   }
@@ -1283,6 +1328,54 @@
       document.getElementById('set-cur-pwd').value = '';
       document.getElementById('set-new-pwd').value = '';
       document.getElementById('set-new-pwd2').value = '';
+    }).catch(function (e) { toast(e.message, false); });
+  });
+
+  document.getElementById('btn-fetch-models').addEventListener('click', function () {
+    var baseUrl = document.getElementById('ai-base-url').value.trim();
+    var key = document.getElementById('ai-api-key').value.trim();
+    if (!baseUrl) { toast('请先填写 API 地址（Base URL）', false); return; }
+    var btn = this;
+    var modelSel = document.getElementById('ai-model');
+    var visionSel = document.getElementById('ai-vision-model');
+    var curModel = modelSel.value || (settings.ai || {}).model || '';
+    var curVision = visionSel.value || (settings.ai || {}).vision_model || '';
+    btn.disabled = true;
+    btn.textContent = '拉取中…';
+    api('POST', '/api/admin/ai/models', { base_url: baseUrl, api_key: key }).then(function (d) {
+      aiModelOptions = d.models || [];
+      var keepModel = aiModelOptions.indexOf(curModel) !== -1 ? curModel : '';
+      var keepVision = aiModelOptions.indexOf(curVision) !== -1 ? curVision : '';
+      fillModelSelect(modelSel, aiModelOptions, keepModel, '请选择模型');
+      fillModelSelect(visionSel, aiModelOptions, keepVision, '（留空：使用上面的模型）');
+      document.getElementById('ai-models-hint').textContent =
+        '已获取 ' + aiModelOptions.length + ' 个模型，可在下拉框中选择';
+      toast('已拉取 ' + aiModelOptions.length + ' 个模型，请选择后保存');
+    }).catch(function (e) {
+      toast(e.message, false);
+    }).finally(function () {
+      btn.disabled = false;
+      btn.textContent = '拉取模型';
+    });
+  });
+
+  document.getElementById('btn-save-ai').addEventListener('click', function () {
+    var enabled = document.getElementById('ai-enabled').checked;
+    var payload = {
+      enabled: enabled,
+      base_url: document.getElementById('ai-base-url').value.trim(),
+      model: document.getElementById('ai-model').value.trim(),
+      vision_model: document.getElementById('ai-vision-model').value.trim(),
+      timeout: parseInt(document.getElementById('ai-timeout').value, 10) || 90
+    };
+    if (enabled && !payload.base_url) { toast('启用 AI 前请填写 API 地址', false); return; }
+    if (enabled && !payload.model) { toast('启用 AI 前请先拉取并选择模型', false); return; }
+    var key = document.getElementById('ai-api-key').value.trim();
+    if (key) { payload.api_key = key; }
+    api('POST', '/api/admin/ai/config', payload).then(function (d) {
+      toast('AI 设置已保存');
+      settings.ai = d.ai;
+      fillAiSettings();
     }).catch(function (e) { toast(e.message, false); });
   });
 
@@ -1609,7 +1702,16 @@
       data.records.forEach(function (r) {
         var tr = document.createElement('tr');
         tr.appendChild(td(r.student_id, 'mono'));
-        tr.appendChild(td(r.name));
+        var nameTd = td(r.name);
+        if (r.manual_count) {
+          tr.className = 'row-manual';
+          var flag = document.createElement('span');
+          flag.className = 'manual-flag';
+          flag.textContent = '需人工核对 ' + r.manual_count + ' 题';
+          nameTd.appendChild(document.createTextNode(' '));
+          nameTd.appendChild(flag);
+        }
+        tr.appendChild(nameTd);
         tr.appendChild(td(r.class_name));
         tr.appendChild(td(String(r.score)));
         var opTd = document.createElement('td');
@@ -1669,6 +1771,23 @@
       return;
     }
     window.location.href = '/admin/export/candidates.zip?' + params.toString();
+  });
+
+  document.getElementById('btn-ai-class').addEventListener('click', function () {
+    var cls = document.getElementById('fr-class').value;
+    var sessionId = document.getElementById('fr-session').value;
+    if (!cls && !sessionId) {
+      toast('请先选择一个班级或考试场次，再执行 AI 预评', false);
+      return;
+    }
+    if (!window.confirm('对当前筛选范围内“尚未批改”的实操题执行 AI 预评并自动写入分数？\n范围：' +
+      (cls || '全部班级') + ' / ' + (sessionId ? '所选场次' : '全部场次') +
+      '\n\n已有分数的题目会跳过；AI 分数可在批改弹窗中修改。')) return;
+    api('POST', '/api/admin/ai/jobs', { scope: 'class', class_name: cls, session_id: sessionId, overwrite: false })
+      .then(function (d) {
+        toast('已开始 AI 预评，共 ' + d.job.total + ' 题' + (d.job.skipped ? '，跳过 ' + d.job.skipped + ' 题' : ''));
+        watchAiJob(d.job.id, 'AI 预评');
+      }).catch(function (e) { toast(e.message, false); });
   });
 
   var IMAGE_EXTS = ['jpg', 'jpeg', 'png', 'bmp', 'gif'];
@@ -1799,8 +1918,39 @@
         var max = document.createElement('span');
         max.className = 'grade-op-max';
         max.textContent = '满分 ' + op.max_points + ' 分';
+        var aiGrade = op.ai_grade || {};
+        var manualPending = !!(aiGrade.needs_manual && !aiGrade.confirmed && op.graded_by === 'ai');
+        var manualConfirmed = !!(aiGrade.needs_manual && aiGrade.confirmed);
+        if (op.graded_by === 'ai') { max.textContent += ' · AI 评分'; }
+        if (manualPending) {
+          max.textContent += ' · 需人工核对';
+          max.className += ' manual-text';
+        } else if (manualConfirmed) {
+          max.textContent += ' · 已人工核对';
+        }
         head.appendChild(title);
         head.appendChild(max);
+        var aiBtn = document.createElement('button');
+        aiBtn.type = 'button';
+        aiBtn.className = 'btn btn-ghost btn-sm';
+        aiBtn.textContent = 'AI 预评本题';
+        aiBtn.addEventListener('click', function () {
+          if (!window.confirm('对该题执行 AI 预评并自动写入分数？（保存前可手动修改）')) return;
+          aiBtn.disabled = true;
+          aiBtn.textContent = 'AI 分析中…';
+          api('POST', '/api/admin/ai/grade-op', { record_id: recordId, op_id: op.op_id }).then(function (d) {
+            toast(d.auto_zero
+              ? '未上传成果文件，已记 0 分（可修改后保存）'
+              : 'AI 已评分：' + d.score + ' / ' + op.max_points + ' 分（可修改后保存）' +
+                (d.needs_manual ? '，部分内容需人工核对' : ''));
+            openGradeModal(recordId);
+          }).catch(function (e) {
+            aiBtn.disabled = false;
+            aiBtn.textContent = 'AI 预评本题';
+            toast(e.message, false);
+          });
+        });
+        head.appendChild(aiBtn);
         box.appendChild(head);
         box.appendChild(buildPreview(recordId, op));
         var task = document.createElement('div');
@@ -1867,6 +2017,48 @@
           });
         });
         box.appendChild(rubricList);
+        if (manualPending) {
+          var warn = document.createElement('div');
+          warn.className = 'grade-ai-manual';
+          var warnTitle = document.createElement('div');
+          warnTitle.className = 'grade-ai-manual-title';
+          warnTitle.textContent = '需人工核对：以下内容 AI 无法确认，请对照原始文件核实后再保存';
+          warn.appendChild(warnTitle);
+          (op.ai_grade.manual_review || []).forEach(function (item) {
+            var warnItem = document.createElement('div');
+            warnItem.className = 'grade-ai-manual-item';
+            warnItem.textContent = '· ' + item;
+            warn.appendChild(warnItem);
+          });
+          box.appendChild(warn);
+        } else if (manualConfirmed) {
+          var done = document.createElement('div');
+          done.className = 'grade-ai-done';
+          done.textContent = '已人工核对（' + (aiGrade.confirmed_at || '已保存') + '），AI 原始提示已归档，下方仍可查看依据';
+          box.appendChild(done);
+        }
+        if (op.ai_grade && op.ai_grade.ok) {
+          var aiBox = document.createElement('div');
+          aiBox.className = 'grade-ai-box';
+          var aiHead = document.createElement('div');
+          aiHead.className = 'grade-ai-head';
+          aiHead.textContent = 'AI 预评（模型：' + (op.ai_grade.model || '—') + '，' + (op.ai_grade.at || '') +
+            '）：分数已自动填入，可直接修改；依据如下';
+          aiBox.appendChild(aiHead);
+          (op.ai_grade.reasons || []).forEach(function (reason, i) {
+            var line = document.createElement('div');
+            line.className = 'grade-ai-reason';
+            line.textContent = (i + 1) + '. ' + (reason || '（无理由）');
+            aiBox.appendChild(line);
+          });
+          if (op.ai_grade.summary) {
+            var summaryLine = document.createElement('div');
+            summaryLine.className = 'grade-ai-reason';
+            summaryLine.textContent = '总评：' + op.ai_grade.summary;
+            aiBox.appendChild(summaryLine);
+          }
+          box.appendChild(aiBox);
+        }
         box.appendChild(totalRow);
         body.appendChild(box);
         rubricList.querySelectorAll('input[data-rubric-index]').forEach(function (input) {
@@ -1879,6 +2071,84 @@
       document.getElementById('g-modal').hidden = false;
     }).catch(function (e) { toast(e.message, false); });
   }
+
+  var aiJobId = null;
+  var aiJobTimer = null;
+
+  function setAiPanel(text, canCancel, canClose) {
+    var panel = document.getElementById('ai-job-panel');
+    if (!panel) return;
+    panel.hidden = !text;
+    document.getElementById('ai-job-text').textContent = text || '';
+    document.getElementById('btn-ai-job-cancel').hidden = !canCancel;
+    document.getElementById('btn-ai-job-close').hidden = !canClose;
+  }
+
+  function watchAiJob(jobId, label, onDone) {
+    aiJobId = jobId;
+    function tick() {
+      api('GET', '/api/admin/ai/jobs/' + jobId).then(function (d) {
+        var job = d.job;
+        if (job.status === 'running') {
+          setAiPanel((label || 'AI 预评') + '：' + job.done + '/' + job.total +
+            (job.current ? ' · 正在分析 ' + job.current : '') +
+            (job.failed_count ? ' · 失败 ' + job.failed_count : ''), true, false);
+          aiJobTimer = setTimeout(tick, 2000);
+          return;
+        }
+        aiJobId = null;
+        var msg;
+        if (job.status === 'done') {
+          msg = (label || 'AI 预评') + '已完成：共 ' + job.total + ' 题，成功 ' + job.ok_count +
+            ' 题，失败 ' + job.failed_count + ' 题';
+        } else if (job.status === 'cancelled') {
+          msg = (label || 'AI 预评') + '已取消：已完成 ' + job.ok_count + ' 题';
+        } else {
+          msg = (label || 'AI 预评') + '中断（服务重启或异常）：已完成 ' + job.ok_count + ' 题';
+        }
+        if (job.zero_count) { msg += '；其中 ' + job.zero_count + ' 题未上传成果文件，已记 0 分'; }
+        if (job.manual_count) { msg += '；其中 ' + job.manual_count + ' 题需人工核对（成绩列表已标红）'; }
+        if (job.skipped) { msg += '；跳过已有分数 ' + job.skipped + ' 题'; }
+        var failed = (job.failed || []).slice(0, 3).map(function (it) {
+          return it.student + '·' + it.title + '：' + it.error;
+        }).join('；');
+        if (failed) { msg += '。失败示例：' + failed; }
+        setAiPanel(msg, false, true);
+        toast(msg, job.status === 'done');
+        loadRecords();
+        if (onDone) onDone(job);
+        window.alert(msg);
+      }).catch(function (e) {
+        aiJobId = null;
+        setAiPanel('', false);
+        toast(e.message, false);
+      });
+    }
+    tick();
+  }
+
+  document.getElementById('btn-ai-job-close').addEventListener('click', function () {
+    if (!aiJobId) setAiPanel('', false, false);
+  });
+
+  document.getElementById('btn-ai-job-cancel').addEventListener('click', function () {
+    if (!aiJobId) { setAiPanel('', false); return; }
+    api('POST', '/api/admin/ai/jobs/' + aiJobId + '/cancel').then(function () {
+      toast('已请求取消，当前题完成后停止');
+    }).catch(function (e) { toast(e.message, false); });
+  });
+
+  document.getElementById('g-modal-ai').addEventListener('click', function () {
+    if (!gradeRecordId) return;
+    if (!window.confirm('对该学生所有尚未批改的实操题执行 AI 预评并自动写入分数？\n已有分数的题目会跳过；AI 分数可在批改弹窗中修改。')) return;
+    var rid = gradeRecordId;
+    api('POST', '/api/admin/ai/jobs', { scope: 'record', record_id: rid, overwrite: false }).then(function (d) {
+      toast('已开始 AI 预评，共 ' + d.job.total + ' 题');
+      watchAiJob(d.job.id, 'AI 预评该生', function () {
+        if (!document.getElementById('g-modal').hidden && gradeRecordId === rid) { openGradeModal(rid); }
+      });
+    }).catch(function (e) { toast(e.message, false); });
+  });
 
   document.getElementById('g-modal-cancel').addEventListener('click', function () {
     document.getElementById('g-modal').hidden = true;
@@ -1901,6 +2171,8 @@
       rubricScores[opId][Number(inp.dataset.rubricIndex)] = value;
     });
     if (!allValid) { toast('请填写所有评分要点的有效分数', false); return; }
+    var pendingCount = document.querySelectorAll('#g-body .grade-ai-manual').length;
+    if (pendingCount && !window.confirm('本份还有 ' + pendingCount + ' 题标记为“需人工核对”，保存后视为已人工核对，成绩列表的红色提醒将消除。确定保存？')) return;
     api('POST', '/api/admin/record/' + gradeRecordId + '/grade',
       { rubric_scores: rubricScores }).then(function (d) {
       toast('已保存，总分 ' + d.final_score);

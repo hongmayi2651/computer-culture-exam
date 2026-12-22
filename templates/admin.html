@@ -20,6 +20,7 @@
     <button class="tab" data-tab="live">实时监考</button>
     <button class="tab" data-tab="records">成绩管理</button>
     <button class="tab" data-tab="stats">数据统计</button>
+    <button class="tab" data-tab="system">系统设置</button>
   </div>
 
   <!-- ================= 班级管理 ================= -->
@@ -167,15 +168,6 @@
       </div>
     </div>
 
-    <div class="settings-card settings-card-narrow">
-      <h2>修改管理员密码</h2>
-      <div class="f-grid">
-        <div class="field"><label class="lbl">当前密码</label><input class="inp" type="password" id="set-cur-pwd"></div>
-        <div class="field"><label class="lbl">新密码（至少 4 位）</label><input class="inp" type="password" id="set-new-pwd"></div>
-        <div class="field"><label class="lbl">确认新密码</label><input class="inp" type="password" id="set-new-pwd2"></div>
-      </div>
-      <button class="btn btn-primary" id="btn-save-pwd">修改密码</button>
-    </div>
   </section>
 
   <!-- ================= 实时监考 ================= -->
@@ -225,9 +217,15 @@
       <select class="inp inp-select" id="fr-class"><option value="">全部班级</option></select>
       <select class="inp inp-select" id="fr-session"><option value="">全部考试场次</option></select>
       <button class="btn btn-ghost" id="btn-refresh-r">刷新</button>
+      <button class="btn btn-primary" id="btn-ai-class">AI 预评本班/本场</button>
       <button class="btn btn-ghost" id="btn-export-data">导出考生数据 ZIP</button>
       <a class="btn btn-ghost" href="{{ url_for('export_records_csv') }}">导出成绩 CSV</a>
       <span class="toolbar-note">批改时可在线预览图片/PDF，Office 文件请下载后批改</span>
+    </div>
+    <div class="ai-job-panel" id="ai-job-panel" hidden>
+      <span id="ai-job-text"></span>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-job-cancel" hidden>取消</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-job-close" hidden>关闭</button>
     </div>
     <div class="table-wrap">
       <table class="table">
@@ -241,6 +239,47 @@
   <!-- ================= 数据统计 ================= -->
   <section class="tab-panel" id="tab-stats">
     <div id="stats-content" class="stats-loading">正在加载…</div>
+  </section>
+
+  <!-- ================= 系统设置 ================= -->
+  <section class="tab-panel" id="tab-system">
+    <div class="settings-card settings-card-narrow">
+      <h2>修改管理员密码</h2>
+      <div class="f-grid">
+        <div class="field"><label class="lbl">当前密码</label><input class="inp" type="password" id="set-cur-pwd"></div>
+        <div class="field"><label class="lbl">新密码（至少 4 位）</label><input class="inp" type="password" id="set-new-pwd"></div>
+        <div class="field"><label class="lbl">确认新密码</label><input class="inp" type="password" id="set-new-pwd2"></div>
+      </div>
+      <button class="btn btn-primary" id="btn-save-pwd">修改密码</button>
+    </div>
+
+    <div class="settings-card">
+      <h2>AI 阅卷设置</h2>
+      <div class="f-grid">
+        <div class="field"><label class="lbl">启用 AI 预评</label>
+          <label class="check-inline"><input type="checkbox" id="ai-enabled"> 启用（OpenAI 兼容接口）</label>
+        </div>
+        <div class="field"><label class="lbl">API 地址（Base URL）</label><input class="inp" id="ai-base-url" placeholder="https://api.deepseek.com/v1" autocomplete="off"></div>
+        <div class="field"><label class="lbl">API Key</label><input class="inp" type="password" id="ai-api-key" placeholder="未设置" autocomplete="off"></div>
+        <div class="field"><label class="lbl">模型名称</label>
+          <div class="ai-model-row">
+            <select class="inp inp-select" id="ai-model"><option value="">请先点击“拉取模型”</option></select>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-fetch-models">拉取模型</button>
+          </div>
+        </div>
+        <div class="field"><label class="lbl">视觉模型（图片题，可留空）</label>
+          <select class="inp inp-select" id="ai-vision-model"><option value="">（留空：使用上面的模型）</option></select>
+        </div>
+        <div class="field"><label class="lbl">单题超时（秒，10~300）</label><input class="inp" type="number" id="ai-timeout" min="10" max="300"></div>
+      </div>
+      <div class="toolbar toolbar-tight">
+        <button class="btn btn-primary" id="btn-save-ai">保存 AI 设置</button>
+        <span class="form-note-inline" id="ai-models-hint"></span>
+      </div>
+      <p class="form-note">先填写 API 地址与 API Key，点击“拉取模型”，从返回的列表中选择模型后保存。API Key 已保存时可留空直接拉取。图片题需要一个支持图片输入的视觉模型，留空则沿用上面选择的模型。</p>
+      <p class="form-note">AI 预评会把题目、评分要点和学生成果文件的解析内容发送到上面的 API。学生在成绩管理页点“AI 预评”后，分数会自动写入并标注 AI 来源，教师可在批改弹窗逐条修改后保存。</p>
+      <p class="form-note">支持自动解析 docx / xlsx / pptx / txt；jpg / png 图片需视觉模型才能判断；.doc / .xls / .ppt / 压缩包暂不支持。首次使用前请先用 1 份已人工批改的作业核对准确率。</p>
+    </div>
   </section>
 </div>
 
@@ -301,6 +340,7 @@
     <h3 id="g-modal-title">批改实操题</h3>
     <div id="g-body"></div>
     <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="g-modal-ai">AI 预评本份未评题</button>
       <button type="button" class="btn btn-ghost" id="g-modal-cancel">关闭</button>
       <button type="button" class="btn btn-primary" id="g-modal-save">保存分数</button>
     </div>

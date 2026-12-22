@@ -28,6 +28,8 @@ import zipfile
 from flask import (Flask, abort, flash, jsonify, redirect, render_template,
                    request, send_file, send_from_directory, session, url_for)
 
+import ai_grade
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 QUESTION_DIR = os.path.join(DATA_DIR, "questions")
@@ -89,6 +91,16 @@ DEFAULT_CONFIG = {
         "switch_password": "147147",
     },
     "admin_password": "admin123",
+    # AI 预评（OpenAI 兼容接口）：只做建议分，教师可在批改弹窗修改后再保存
+    "ai": {
+        "enabled": False,
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key": "",
+        "model": "deepseek-chat",
+        "vision_model": "",
+        "timeout": 90,
+        "max_images": 4,
+    },
 }
 
 DEFAULT_EXAM_STATE = {
@@ -157,6 +169,8 @@ def load_config():
                 cfg["exam"].update(user_cfg["exam"])
             if "admin_password" in user_cfg:
                 cfg["admin_password"] = user_cfg["admin_password"]
+            if isinstance(user_cfg.get("ai"), dict):
+                cfg["ai"].update(user_cfg["ai"])
         except (OSError, ValueError):
             pass
     if not str(cfg["admin_password"]).startswith("sha256$"):
@@ -849,6 +863,24 @@ def finish_exam(paper, answers=None, auto_closed=False, ip=None):
         return record
 
 
+def _manual_pending(op):
+    """该题 AI 评分是否仍待人工核对：AI 标记需核对、尚未人工核对、且当前分数仍为 AI 给出。"""
+    ai = op.get("ai_grade") or {}
+    if not ai.get("needs_manual"):
+        return False
+    if ai.get("confirmed"):
+        return False
+    return op.get("graded_by") == "ai"
+
+
+def _mark_manual_confirmed(op):
+    """教师保存批改即视为已人工核对：保留 AI 原始依据，仅记录核对时间。"""
+    ai = op.get("ai_grade")
+    if isinstance(ai, dict) and ai.get("needs_manual") and not ai.get("confirmed"):
+        ai["confirmed"] = True
+        ai["confirmed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
+
 def record_summary(r):
     ops = r.get("operations") or []
     op_sum = None
@@ -867,6 +899,7 @@ def record_summary(r):
         "operation_weight": r.get("operation_weight", 0),
         "op_sum": op_sum, "op_count": len(ops),
         "uploaded_count": sum(1 for op in ops if op.get("filename")),
+        "manual_count": sum(1 for op in ops if _manual_pending(op)),
     }
 
 
@@ -1451,6 +1484,19 @@ def masked_exam_settings():
     return exam
 
 
+def masked_ai_settings():
+    """下发给前端的 AI 设置：API Key 只回传是否已设置，绝不回显明文"""
+    ai = CONFIG.get("ai") or {}
+    return {
+        "enabled": bool(ai.get("enabled")),
+        "base_url": ai.get("base_url") or "",
+        "model": ai.get("model") or "",
+        "vision_model": ai.get("vision_model") or "",
+        "timeout": int(ai.get("timeout") or 90),
+        "api_key_set": bool(ai.get("api_key")),
+    }
+
+
 def admin_required_api():
     if not session.get("admin"):
         return jsonify({"error": "未登录，请先登录教师后台"}), 401
@@ -1465,7 +1511,7 @@ def admin_page():
         return render_template("admin_login.html")
     if not session.get("csrf"):
         session["csrf"] = secrets.token_hex(16)
-    settings = {"exam": masked_exam_settings()}
+    settings = {"exam": masked_exam_settings(), "ai": masked_ai_settings()}
     return render_template("admin.html", modules=module_files(), csrf=session["csrf"],
                            settings=settings, state=load_exam_state())
 
@@ -2799,6 +2845,8 @@ def api_grade_record(record_id):
                                     (op.get("title", ""), op["max_points"])}), 400
                 op["rubric_scores"] = item_scores
                 op["score"] = total_score
+                op["graded_by"] = "teacher"
+                _mark_manual_confirmed(op)
             elif op["op_id"] in scores:
                 try:
                     s = round(float(scores[op["op_id"]]), 1)
@@ -2807,10 +2855,367 @@ def api_grade_record(record_id):
                 if not (0 <= s <= op["max_points"]):
                     return jsonify({"error": "「%s」分数须在 0~%s 之间" % (op["title"], op["max_points"])}), 400
                 op["score"] = s
+                op["graded_by"] = "teacher"
+                _mark_manual_confirmed(op)
                 op.pop("rubric_scores", None)
         recalc_record(record)
         save_records(records)
     return jsonify({"ok": True, "final_score": record["final_score"], "graded": record["graded"]})
+
+
+# ---------------------------------------------------------------- AI 阅卷预评
+# 设计要点：
+#   1) AI 调用是慢网络操作，绝不在全局 _lock 内进行；只在读快照和写回分数时短暂加锁。
+#   2) 所有 AI 分数都写入 op["rubric_scores"] / op["score"]，并附 op["ai_grade"] 记录模型与理由；
+#      教师保存批改时会把 graded_by 改成 teacher，分数可随时手动修正。
+#   3) 整班/整学生批量用后台线程 + data/ai_jobs/<id>.json 记录进度，前端轮询，单进程内串行执行。
+
+AI_JOB_DIR = os.path.join(DATA_DIR, "ai_jobs")
+_ai_jobs = {}          # job_id -> {"cancel": bool}  正在本进程运行的任务
+_ai_job_lock = threading.Lock()
+
+
+def _ai_job_path(job_id):
+    return os.path.join(AI_JOB_DIR, job_id + ".json")
+
+
+def _save_ai_job(job):
+    os.makedirs(AI_JOB_DIR, exist_ok=True)
+    with _ai_job_lock:
+        atomic_write(_ai_job_path(job["id"]), job)
+
+
+def _load_ai_job(job_id):
+    with _ai_job_lock:
+        path = _ai_job_path(job_id)
+        if not os.path.exists(path):
+            return None
+        try:
+            return _read_json(path)
+        except (OSError, ValueError):
+            return None
+
+
+def _job_public(job):
+    items = []
+    for it in job.get("items") or []:
+        if it.get("status") == "failed":
+            items.append({"student": it.get("student") or "", "title": it.get("title") or "",
+                          "status": it.get("status"), "error": it.get("error") or ""})
+    return {"id": job.get("id"), "scope": job.get("scope"), "status": job.get("status"),
+            "created": job.get("created"), "total": job.get("total", 0), "done": job.get("done", 0),
+            "ok_count": job.get("ok_count", 0), "failed_count": job.get("failed_count", 0),
+            "skipped": job.get("skipped", 0), "zero_count": job.get("zero_count", 0),
+            "no_file_count": job.get("no_file_count", 0),
+            "manual_count": job.get("manual_count", 0),
+            "current": job.get("current") or "", "failed": items}
+
+
+def _apply_ai_grade_to_op(op, result):
+    op["rubric_scores"] = result["scores"]
+    op["score"] = result["total"]
+    op["graded_by"] = "ai"
+    op["ai_grade"] = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "model": result.get("model", ""),
+        "ok": True,
+        "scores": result["scores"],
+        "reasons": result.get("reasons", []),
+        "summary": result.get("summary", ""),
+        "notes": result.get("notes", []),
+        "auto_zero": bool(result.get("auto_zero")),
+        "manual_review": result.get("manual_review", []),
+        "needs_manual": bool(result.get("needs_manual")),
+        "confirmed": False,
+    }
+
+
+def _zero_result(op):
+    """未上传成果文件的题目直接判 0 分，不调用 AI"""
+    reqs = op.get("requirements") or []
+    return {"scores": [0 for _ in reqs], "total": 0,
+            "reasons": ["未上传成果文件，本题记 0 分"] * len(reqs),
+            "summary": "学生未上传成果文件，自动记 0 分", "model": "无（未上传文件）",
+            "notes": [], "auto_zero": True}
+
+
+def _run_ai_job(job_id):
+    job = _load_ai_job(job_id)
+    if job is None:
+        return
+    ai_cfg = dict(CONFIG.get("ai") or {})
+    cancelled = False
+    for item in job.get("items") or []:
+        with _ai_job_lock:
+            if (_ai_jobs.get(job_id) or {}).get("cancel"):
+                cancelled = True
+        if cancelled:
+            break
+        job["current"] = "%s · %s" % (item.get("student") or item.get("record_id"), item.get("title") or "")
+        _save_ai_job(job)
+        try:
+            with _lock:
+                record = get_record(item["record_id"])
+                op = None
+                if record is not None:
+                    op = next((o for o in record.get("operations") or []
+                               if o.get("op_id") == item["op_id"]), None)
+                snapshot_record = {"id": record.get("id")} if record else None
+                snapshot_op = json.loads(json.dumps(op)) if op else None
+            if snapshot_record is None or snapshot_op is None:
+                raise ai_grade.AIGradeError("记录或题目已被删除")
+            if _op_files(snapshot_op):
+                result = ai_grade.grade_operation(snapshot_record, snapshot_op, UPLOAD_DIR, ai_cfg)
+            else:
+                result = _zero_result(snapshot_op)
+            with _lock:
+                records = load_records()
+                rec = next((r for r in records if r.get("id") == item["record_id"]), None)
+                target = None
+                if rec is not None:
+                    target = next((o for o in rec.get("operations") or []
+                                   if o.get("op_id") == item["op_id"]), None)
+                if rec is None or target is None:
+                    raise ai_grade.AIGradeError("记录已被删除")
+                _apply_ai_grade_to_op(target, result)
+                recalc_record(rec)
+                save_records(records)
+            item["status"] = "done"
+            item["score"] = result["total"]
+            item["auto_zero"] = bool(result.get("auto_zero"))
+            job["ok_count"] = int(job.get("ok_count") or 0) + 1
+            if result.get("auto_zero"):
+                job["zero_count"] = int(job.get("zero_count") or 0) + 1
+            if result.get("needs_manual"):
+                job["manual_count"] = int(job.get("manual_count") or 0) + 1
+        except Exception as exc:
+            item["status"] = "failed"
+            item["error"] = str(exc)
+            job["failed_count"] = int(job.get("failed_count") or 0) + 1
+        job["done"] = int(job.get("done") or 0) + 1
+        _save_ai_job(job)
+    job["status"] = "cancelled" if cancelled else "done"
+    job["current"] = ""
+    _save_ai_job(job)
+    with _ai_job_lock:
+        _ai_jobs.pop(job_id, None)
+
+
+@app.post("/api/admin/ai/config")
+def api_ai_config():
+    err = admin_required_api()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    with _lock:
+        ai = CONFIG.setdefault("ai", {})
+        if "enabled" in body:
+            ai["enabled"] = bool(body.get("enabled"))
+        if "base_url" in body:
+            base = str(body.get("base_url") or "").strip()
+            if base and not re.match(r"^https?://", base):
+                return jsonify({"error": "API 地址必须以 http:// 或 https:// 开头"}), 400
+            ai["base_url"] = base
+        if "model" in body:
+            model = str(body.get("model") or "").strip()
+            if len(model) > 80:
+                return jsonify({"error": "模型名称过长"}), 400
+            ai["model"] = model
+        if "vision_model" in body:
+            vm = str(body.get("vision_model") or "").strip()
+            if len(vm) > 80:
+                return jsonify({"error": "视觉模型名称过长"}), 400
+            ai["vision_model"] = vm
+        if "timeout" in body:
+            try:
+                timeout = int(body.get("timeout"))
+            except (TypeError, ValueError):
+                return jsonify({"error": "超时时间必须是整数秒"}), 400
+            if not (10 <= timeout <= 300):
+                return jsonify({"error": "超时时间需在 10~300 秒之间"}), 400
+            ai["timeout"] = timeout
+        api_key = body.get("api_key")
+        if isinstance(api_key, str) and api_key.strip():
+            ai["api_key"] = api_key.strip()
+        if body.get("clear_api_key"):
+            ai["api_key"] = ""
+        save_config(CONFIG)
+    return jsonify({"ok": True, "ai": masked_ai_settings()})
+
+
+@app.post("/api/admin/ai/models")
+def api_ai_models():
+    """根据当前填写的 API 地址与 Key 拉取可用模型列表（Key 留空则用已保存的）"""
+    err = admin_required_api()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    base_url = str(body.get("base_url") or "").strip()
+    api_key = str(body.get("api_key") or "").strip()
+    with _lock:
+        ai_cfg = dict(CONFIG.get("ai") or {})
+    if not base_url:
+        base_url = str(ai_cfg.get("base_url") or "").strip()
+    if not api_key:
+        api_key = str(ai_cfg.get("api_key") or "").strip()
+    if not base_url:
+        return jsonify({"error": "请先填写 API 地址（Base URL）"}), 400
+    if not re.match(r"^https?://", base_url):
+        return jsonify({"error": "API 地址必须以 http:// 或 https:// 开头"}), 400
+    try:
+        models = ai_grade.list_models(ai_cfg, base_url=base_url, api_key=api_key)
+    except ai_grade.AIGradeError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, "models": models, "count": len(models)})
+
+
+@app.post("/api/admin/ai/grade-op")
+def api_ai_grade_op():
+    """单题同步 AI 预评：返回更新后的分数与理由，由教师核对后保存/修改"""
+    err = admin_required_api()
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    record_id = str(body.get("record_id") or "")
+    op_id = str(body.get("op_id") or "")
+    if not re.fullmatch(r"[0-9a-f]{12}", record_id) or not re.fullmatch(r"[A-Za-z0-9-]{1,40}", op_id):
+        return jsonify({"error": "参数不合法"}), 400
+    ai_cfg = dict(CONFIG.get("ai") or {})
+    if not ai_grade.is_configured(ai_cfg):
+        return jsonify({"error": "尚未配置 AI：请在“系统设置 → AI 阅卷设置”中填写 API Key、模型并勾选启用"}), 400
+    with _lock:
+        record = get_record(record_id)
+        op = None
+        if record is not None:
+            op = next((o for o in record.get("operations") or [] if o.get("op_id") == op_id), None)
+        snapshot_record = {"id": record.get("id")} if record else None
+        snapshot_op = json.loads(json.dumps(op)) if op else None
+    if snapshot_record is None:
+        return jsonify({"error": "记录不存在"}), 404
+    if snapshot_op is None:
+        return jsonify({"error": "题目不存在"}), 404
+    if _op_files(snapshot_op):
+        try:
+            result = ai_grade.grade_operation(snapshot_record, snapshot_op, UPLOAD_DIR, ai_cfg)
+        except ai_grade.AIGradeError as exc:
+            return jsonify({"error": str(exc)}), 400
+    else:
+        result = _zero_result(snapshot_op)
+    with _lock:
+        records = load_records()
+        rec = next((r for r in records if r.get("id") == record_id), None)
+        target = None
+        if rec is not None:
+            target = next((o for o in rec.get("operations") or [] if o.get("op_id") == op_id), None)
+        if rec is None or target is None:
+            return jsonify({"error": "记录已被删除"}), 404
+        _apply_ai_grade_to_op(target, result)
+        recalc_record(rec)
+        save_records(records)
+        payload = {"ok": True, "score": target["score"], "rubric_scores": target["rubric_scores"],
+                   "ai_grade": target["ai_grade"], "auto_zero": bool(target["ai_grade"].get("auto_zero")),
+                   "needs_manual": bool(target["ai_grade"].get("needs_manual")),
+                   "final_score": rec.get("final_score"), "graded": rec.get("graded")}
+    return jsonify(payload)
+
+
+@app.post("/api/admin/ai/jobs")
+def api_ai_job_create():
+    err = admin_required_api()
+    if err:
+        return err
+    ai_cfg = dict(CONFIG.get("ai") or {})
+    if not ai_grade.is_configured(ai_cfg):
+        return jsonify({"error": "尚未配置 AI：请在“系统设置 → AI 阅卷设置”中填写 API Key、模型并勾选启用"}), 400
+    body = request.get_json(silent=True) or {}
+    scope = body.get("scope")
+    overwrite = bool(body.get("overwrite"))
+    record_id = str(body.get("record_id") or "")
+    session_id = str(body.get("session_id") or "").strip()
+    class_name = str(body.get("class_name") or "").strip()
+    if scope == "record":
+        if not re.fullmatch(r"[0-9a-f]{12}", record_id):
+            return jsonify({"error": "记录参数不合法"}), 400
+    elif scope == "class":
+        if not session_id and not class_name:
+            return jsonify({"error": "请先选择班级或考试场次"}), 400
+    else:
+        return jsonify({"error": "不支持的预评范围"}), 400
+    with _lock:
+        all_records = load_records()
+    if scope == "record":
+        selected = [r for r in all_records if r.get("id") == record_id]
+        if not selected:
+            return jsonify({"error": "记录不存在"}), 404
+    else:
+        selected = []
+        for r in all_records:
+            if session_id and r.get("session_id") != session_id:
+                continue
+            if class_name and r.get("class_name") != class_name:
+                continue
+            selected.append(r)
+    tasks, skipped = [], 0
+    for r in selected:
+        for op in r.get("operations") or []:
+            if not overwrite and op.get("score") is not None:
+                skipped += 1
+                continue
+            tasks.append({"record_id": r.get("id"), "op_id": op.get("op_id"),
+                          "student": r.get("name") or "", "student_id": r.get("student_id") or "",
+                          "title": op.get("title") or "",
+                          "no_file": not bool(_op_files(op)),
+                          "status": "pending", "score": None, "error": ""})
+    if not tasks:
+        return jsonify({"error": "没有可预评的题目（可能都已有分数）"}), 400
+    no_file_count = sum(1 for t in tasks if t.get("no_file"))
+    job = {"id": uuid.uuid4().hex[:12], "scope": scope, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+           "status": "running", "total": len(tasks), "done": 0, "ok_count": 0,
+           "failed_count": 0, "zero_count": 0, "no_file_count": no_file_count,
+           "manual_count": 0, "skipped": skipped, "current": "", "items": tasks}
+    _save_ai_job(job)
+    with _ai_job_lock:
+        _ai_jobs[job["id"]] = {"cancel": False}
+    thread = threading.Thread(target=_run_ai_job, args=(job["id"],), daemon=True)
+    thread.start()
+    return jsonify({"ok": True, "job": _job_public(job)})
+
+
+@app.get("/api/admin/ai/jobs/<job_id>")
+def api_ai_job_get(job_id):
+    err = admin_required_api()
+    if err:
+        return err
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id or ""):
+        return jsonify({"error": "任务不存在"}), 404
+    job = _load_ai_job(job_id)
+    if job is None:
+        return jsonify({"error": "任务不存在"}), 404
+    if job.get("status") == "running":
+        with _ai_job_lock:
+            alive = job_id in _ai_jobs
+        if not alive:
+            job["status"] = "interrupted"
+            job["current"] = ""
+            _save_ai_job(job)
+    return jsonify({"job": _job_public(job)})
+
+
+@app.post("/api/admin/ai/jobs/<job_id>/cancel")
+def api_ai_job_cancel(job_id):
+    err = admin_required_api()
+    if err:
+        return err
+    if not re.fullmatch(r"[0-9a-f]{12}", job_id or ""):
+        return jsonify({"error": "任务不存在"}), 404
+    with _ai_job_lock:
+        if job_id in _ai_jobs:
+            _ai_jobs[job_id]["cancel"] = True
+            return jsonify({"ok": True})
+    job = _load_ai_job(job_id)
+    if job is None:
+        return jsonify({"error": "任务不存在"}), 404
+    return jsonify({"ok": True, "note": "任务已不在运行"})
 
 
 @app.post("/api/admin/record/<record_id>/delete")

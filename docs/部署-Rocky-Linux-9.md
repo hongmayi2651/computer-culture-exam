@@ -125,6 +125,7 @@ sudo mkdir -p /opt/computer-culture-exam
 
 ```text
 app.py
+ai_grade.py
 requirements.txt
 templates/
 static/
@@ -221,7 +222,9 @@ ls -l /opt/computer-culture-exam/.venv/bin/gunicorn
 }
 ```
 
-> 其余字段（`theory_weight`、`modules`、`counts`、`operation_counts`）由应用自动补齐默认值，无需手写。试卷各题分值在后台“选题组卷”里逐题设置，不依赖权重字段。
+> 其余字段（`theory_weight`、`modules`、`counts`、`operation_counts`、`ai`）由应用自动补齐默认值，无需手写。试卷各题分值在后台“选题组卷”里逐题设置，不依赖权重字段。
+
+**AI 阅卷配置**：优先在后台“系统设置 → AI 阅卷设置”里填写并启用；配置会以明文 API Key 写入 `config.json`，务必保持 `chmod 600` 与 `exam` 属主。启用后服务器需要能访问所配置的 API 地址（公网 HTTPS），学生成果会被发送到该服务商，请按学校数据安全要求决定是否启用。AI 预评需要后台批改时手动触发，不影响学生考试期间的使用。
 
 设置配置文件权限（含口令信息）：
 

@@ -502,7 +502,7 @@ textarea.inp { resize: vertical; }
 .admin-head h1 { font-size: 26px; font-weight: 600; }
 .admin-head-right { display: flex; align-items: center; gap: 16px; }
 
-.tabs { display: flex; gap: 4px; border-bottom: 2px solid var(--line); margin-bottom: 22px; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 2px solid var(--line); margin-bottom: 22px; }
 .tab {
   background: none; border: none; cursor: pointer;
   font-family: var(--display); font-size: 15.5px; font-weight: 600;
@@ -576,6 +576,39 @@ textarea.inp { resize: vertical; }
 .grade-rubric-total { border-top: 1px solid var(--line); padding-top: 9px; }
 .grade-rubric-sum { font-weight: 700; min-width: 34px; }
 .grade-rubric-sum.over-limit { color: var(--red); }
+
+.grade-ai-box {
+  background: #F1F6FB; border: 1px solid #C9DDF0; border-radius: var(--radius);
+  padding: 8px 10px; margin: 6px 0 8px; font-size: 12.5px; color: var(--ink-2);
+}
+.grade-ai-head { font-weight: 600; margin-bottom: 4px; color: var(--ink); }
+.grade-ai-reason { margin: 2px 0; white-space: pre-wrap; line-height: 1.55; }
+.manual-flag {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  background: #C0392B; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap;
+}
+tr.row-manual td { background: #FFF6F5; }
+.manual-text { color: #C0392B !important; font-weight: 700; }
+.grade-ai-manual {
+  background: #FDECEA; border: 1.5px solid #D93025; border-left: 5px solid #D93025;
+  color: #8E1B12; border-radius: var(--radius); padding: 9px 12px; margin: 8px 0;
+  font-size: 13px; line-height: 1.6;
+}
+.grade-ai-manual-title { font-weight: 700; margin-bottom: 4px; }
+.grade-ai-manual-item { margin: 2px 0; white-space: pre-wrap; }
+.grade-ai-done {
+  background: #F4F6F8; border: 1px solid #DDE3EA; color: #5A6672;
+  border-radius: var(--radius); padding: 7px 12px; margin: 8px 0;
+  font-size: 12.5px; line-height: 1.5;
+}
+.ai-model-row { display: flex; gap: 8px; align-items: center; }
+.ai-model-row select { flex: 1; min-width: 0; }
+.ai-model-row .btn { flex: none; }
+.ai-job-panel {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: #EEF4FB; border: 1px solid #C9DDF0; border-radius: var(--radius);
+  padding: 8px 12px; margin: 8px 0 12px; font-size: 13px; color: var(--ink-2);
+}
 
 /* 统计 */
 .stats-loading { color: var(--ink-2); font-size: 14px; padding: 20px 0; }

@@ -113,7 +113,8 @@ app.secret_key = secrets.token_hex(32)
 # ---------------------------------------------------------------- 基础数据层
 
 def atomic_write(path, data):
-    tmp = path + ".tmp"
+    # 临时文件名按线程区分：心跳/监考文件可能同一时刻有多个线程写同一路径，避免抢同一个 tmp
+    tmp = "%s.%d.tmp" % (path, threading.get_ident())
     for _ in range(3):
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -1168,14 +1169,14 @@ def submit_exam(paper_id):
 @app.post("/exam/<paper_id>/heartbeat")
 def exam_heartbeat(paper_id):
     """学生端周期心跳：顺手把答案落盘，刷新/断网后可原样恢复，超时自动交卷也不再交白卷"""
+    data = request.get_json(silent=True) or {}
+    answers = data.get("answers")
     with _lock:
         paper = load_paper(paper_id)
         if paper is None:
             return jsonify({"error": "试卷不存在或已交卷", "gone": True}), 404
         if not paper_usable(paper):
             return jsonify({"error": "考试已结束", "gone": True}), 400
-        data = request.get_json(silent=True) or {}
-        answers = data.get("answers")
         if isinstance(answers, dict) and answers:
             merged = dict(paper.get("answers") or {})
             changed = merged != {**merged, **answers}
@@ -1197,15 +1198,34 @@ def exam_heartbeat(paper_id):
             "leaves": 0,
             "beats": 0,
         }
-        state = live_beat(state, client_ip(), visible=bool(data.get("visible", True)))
-        state["answered"] = count_answered(paper)
-        state["total"] = paper.get("total", 0)
+        answered = count_answered(paper)
+        total = paper.get("total", 0)
+        duration = paper.get("duration_minutes")
+        started_at = paper.get("started_at")
+        saved_at = paper.get("answers_saved_at")
+    # 心跳文件每人独立一份：放到锁外只写一次，避免和上传/交卷抢全局锁
+    vis = bool(data.get("visible", True))
+    now = time.time()
+    state = dict(state)
+    state["ip"] = client_ip() or state.get("ip")
+    state["last_seen"] = now
+    state["last_seen_text"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+    state["beats"] = int(state.get("beats") or 0) + 1
+    state["visible"] = vis
+    if not vis:
+        state["leaves"] = int(state.get("leaves") or 0) + 1
+    state["answered"] = answered
+    state["total"] = total
+    if not os.path.exists(paper_path(paper_id)):
+        # 交卷/收卷已把试卷清掉，迟到的旧心跳不得复活监考记录
+        remove_live(paper_id)
+    else:
         save_live(state)
-        remaining = None
-        if paper["duration_minutes"]:
-            remaining = max(0, int(paper["duration_minutes"] * 60 - (time.time() - paper["started_at"])))
-    return jsonify({"ok": True, "answered": state["answered"], "total": state["total"],
-                    "remaining": remaining, "saved_at": paper.get("answers_saved_at"),
+    remaining = None
+    if duration:
+        remaining = max(0, int(duration * 60 - (now - started_at)))
+    return jsonify({"ok": True, "answered": answered, "total": total,
+                    "remaining": remaining, "saved_at": saved_at,
                     "heartbeat_seconds": LIVE_HEARTBEAT_SECONDS})
 
 
@@ -1240,6 +1260,8 @@ def _upload_entry(files):
 def upload_operation(paper_id, op_id):
     if not re.fullmatch(r"[A-Za-z0-9-]{1,40}", op_id or ""):
         return jsonify({"error": "参数不合法"}), 400
+    # 预检只做轻量校验，不读请求体；真正的读文件与落临时文件都放在锁外，
+    # 避免一个慢客户端上传时把全站的心跳/下载/交卷全部堵在全局锁上。
     with _lock:
         paper = load_paper(paper_id)
         if paper is None:
@@ -1248,47 +1270,68 @@ def upload_operation(paper_id, op_id):
             return jsonify({"error": "考试已结束，无法上传"}), 400
         if op_id not in [op["op_id"] for op in paper["operations"]]:
             return jsonify({"error": "操作题不存在"}), 404
-        f = request.files.get("file")
-        if f is None or not f.filename:
-            return jsonify({"error": "未选择文件"}), 400
-        ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
-        if ext not in ALLOWED_EXTENSIONS:
-            return jsonify({"error": "不支持的文件类型，请上传 Word/Excel/PPT 文档或图片"}), 400
-        folder = os.path.join(UPLOAD_DIR, paper_id)
-        os.makedirs(folder, exist_ok=True)
-        files = _op_files(paper["uploads"].get(op_id))
+    f = request.files.get("file")
+    if f is None or not f.filename:
+        return jsonify({"error": "未选择文件"}), 400
+    ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+    if ext not in ALLOWED_EXTENSIONS:
+        return jsonify({"error": "不支持的文件类型，请上传 Word/Excel/PPT 文档或图片"}), 400
+    folder = os.path.join(UPLOAD_DIR, paper_id)
+    os.makedirs(folder, exist_ok=True)
+    tmp_path = os.path.join(folder, ".upload-%s.tmp" % secrets.token_hex(8))
+    moved = False
+    try:
+        f.save(tmp_path)                       # 锁外完成磁盘写入
+        size = os.path.getsize(tmp_path)
         display = f.filename[:100]
-        # 同名文件再次上传视为替换：删掉旧副本，避免重复堆叠
-        kept = []
-        for item in files:
-            if item.get("display_name") == display:
-                try:
-                    os.remove(os.path.join(folder, item["filename"]))
-                except OSError:
-                    pass
-            else:
-                kept.append(item)
-        files = kept
-        if len(files) >= MAX_FILES_PER_OP:
-            return jsonify({"error": "本题最多上传 %d 个文件，请先删除多余文件" % MAX_FILES_PER_OP}), 400
-        used = set(item["filename"] for item in files)
-        stored = None
-        seq = 1
-        while seq <= MAX_FILES_PER_OP + 30:
-            cand = "%s-%02d.%s" % (op_id, seq, ext)
-            if cand not in used and not os.path.exists(os.path.join(folder, cand)):
-                stored = cand
-                break
-            seq += 1
-        if stored is None:
-            return jsonify({"error": "文件数量过多，请先删除一些文件"}), 400
-        f.save(os.path.join(folder, stored))
-        files.append({"filename": stored, "display_name": display,
-                      "size": os.path.getsize(os.path.join(folder, stored))})
-        paper["uploads"][op_id] = _upload_entry(files)
-        save_paper(paper)
-    return jsonify({"ok": True, "display_name": display, "count": len(files),
-                    "files": [item["display_name"] for item in files]})
+        with _lock:
+            paper = load_paper(paper_id)
+            if paper is None:
+                return jsonify({"error": "试卷不存在或已交卷"}), 404
+            if not paper_usable(paper):
+                return jsonify({"error": "考试已结束，无法上传"}), 400
+            if op_id not in [op["op_id"] for op in paper["operations"]]:
+                return jsonify({"error": "操作题不存在"}), 404
+            files = _op_files(paper["uploads"].get(op_id))
+            # 同名文件再次上传视为替换：删掉旧副本，避免重复堆叠
+            kept = []
+            for item in files:
+                if item.get("display_name") == display:
+                    try:
+                        os.remove(os.path.join(folder, item["filename"]))
+                    except OSError:
+                        pass
+                else:
+                    kept.append(item)
+            files = kept
+            if len(files) >= MAX_FILES_PER_OP:
+                return jsonify({"error": "本题最多上传 %d 个文件，请先删除多余文件" % MAX_FILES_PER_OP}), 400
+            used = set(item["filename"] for item in files)
+            stored = None
+            seq = 1
+            while seq <= MAX_FILES_PER_OP + 30:
+                cand = "%s-%02d.%s" % (op_id, seq, ext)
+                if cand not in used and not os.path.exists(os.path.join(folder, cand)):
+                    stored = cand
+                    break
+                seq += 1
+            if stored is None:
+                return jsonify({"error": "文件数量过多，请先删除一些文件"}), 400
+            os.replace(tmp_path, os.path.join(folder, stored))   # 同目录原子落位
+            moved = True
+            files.append({"filename": stored, "display_name": display, "size": size})
+            paper["uploads"][op_id] = _upload_entry(files)
+            save_paper(paper)
+        return jsonify({"ok": True, "display_name": display, "count": len(files),
+                        "files": [item["display_name"] for item in files]})
+    except OSError:
+        return jsonify({"error": "保存文件失败，请检查服务器磁盘空间"}), 500
+    finally:
+        if not moved:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 @app.post("/exam/<paper_id>/upload/<op_id>/remove")

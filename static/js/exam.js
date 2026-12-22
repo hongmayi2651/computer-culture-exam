@@ -153,27 +153,43 @@
       status.textContent = '上传中…';
       status.className = 'op-status';
       var fails = [];
-      var chain = Promise.resolve();
-      picked.forEach(function (file) {
-        chain = chain.then(function () {
-          var fd = new FormData();
-          fd.append('file', file);
-          return fetch('/exam/' + paperId + '/upload/' + opId, { method: 'POST', body: fd })
-            .then(function (res) {
-              return res.json().then(function (d) {
-                if (!res.ok) { throw new Error(d.error || '上传失败'); }
-                return d;
-              });
-            })
-            .then(function (d) {
-              if (d.files) { renderFiles(d.files); } else { addRow(d.display_name); refreshStatus(); }
-            })
-            .catch(function (e) {
-              fails.push(file.name + '：' + e.message);
+      var latestFiles = null;
+      var nextIndex = 0;
+      var concurrency = Math.min(3, picked.length);
+      function uploadOne(file) {
+        var fd = new FormData();
+        fd.append('file', file);
+        return fetch('/exam/' + paperId + '/upload/' + opId, { method: 'POST', body: fd })
+          .then(function (res) {
+            return res.json().then(function (d) {
+              if (!res.ok) { throw new Error(d.error || '上传失败'); }
+              return d;
             });
-        });
-      });
-      chain.then(function () {
+          })
+          .then(function (d) {
+            if (d.files) {
+              /* 并发上传返回顺序可能乱序，只采用包含文件最多的那份列表 */
+              if (!latestFiles || d.files.length >= latestFiles.length) {
+                latestFiles = d.files;
+                renderFiles(latestFiles);
+              }
+            } else {
+              addRow(d.display_name);
+              refreshStatus();
+            }
+          })
+          .catch(function (e) {
+            fails.push(file.name + '：' + e.message);
+          });
+      }
+      function worker() {
+        if (nextIndex >= picked.length) { return Promise.resolve(); }
+        var file = picked[nextIndex++];
+        return uploadOne(file).then(worker);
+      }
+      var workers = [];
+      for (var w = 0; w < concurrency; w++) { workers.push(worker()); }
+      Promise.all(workers).then(function () {
         input.value = '';
         refreshStatus();
         if (fails.length) { alert('以下文件上传失败\n' + fails.join('\n')); }
